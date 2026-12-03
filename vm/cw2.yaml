@@ -1,0 +1,17 @@
+# Local development VM; school-image compatibility must be verified separately.
+minimumLimaVersion: 2.0.0
+base:
+  - template:_images/ubuntu-24.04
+vmType: vz
+arch: aarch64
+cpus: 2
+memory: 4GiB
+disk: 25GiB
+mountType: virtiofs
+mounts:
+  - location: /Users/Admin/Documents/Y3S1/CSI201/Coursework/CW2
+    mountPoint: /mnt/cw2
+    writable: false
+containerd:
+  system: false
+  user: false

@@ -1,0 +1,25 @@
+.DS_Store
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.env.*
+*.log
+*.ova
+*.ovf
+*.vmdk
+*.vdi
+*.qcow2
+*.iso
+/Codes/*.csv
+/Codes/*.png
+/Codes/evidence/
+/vm/evidence/
+/vm/export/
+/vm/setup-original.sh
+/vm/虚拟机配置指南-原版.md
+/Coursework II.pdf
+/Report*
+/build_report_skeleton.py
+/代码实现规划.md
