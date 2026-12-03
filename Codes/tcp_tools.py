@@ -1,107 +1,119 @@
 #!/usr/bin/env python3
-"""Pure-stdlib TCP helpers used by traffic_generator.py / experiment.py.
-
-No third-party packages are required. Run on Mininet hosts via
-    hX.cmd("python3 /path/to/tcp_tools.py <cmd> ...")
-
-Commands:
-    server <port>              -- accept + close connections forever
-    client <host> <port> <sec> -- one persistent connection (normal TCP)
-    attack <host> <port> <rate> <sec>
-                               -- open ~<rate> new connections/sec (new flows)
-"""
+"""TCP server, paced payload client and paced distinct-connection generator."""
+import argparse
+import json
+from pathlib import Path
 import socket
 import sys
 import threading
 import time
 
+from common import positive, port_number
+
 
 def _handle(conn):
-    """Read (and discard) until the peer closes, so a normal client can push
-    sustained traffic while the server stays available for other connections."""
-    try:
-        while True:
-            data = conn.recv(4096)
-            if not data:
-                break
-    except Exception:
-        pass
-    finally:
+    with conn:
         try:
-            conn.close()
-        except Exception:
+            while conn.recv(65536):
+                pass
+        except OSError:
             pass
 
 
 def server(port):
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    s.bind(("0.0.0.0", port))
-    s.listen(256)
-    print("tcp_tools: server listening on %d" % port, flush=True)
-    while True:
-        try:
-            conn, _ = s.accept()
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        listener.bind(('0.0.0.0', port))
+        listener.listen(256)
+        print('tcp_tools: server listening on %d' % port, flush=True)
+        while True:
+            conn, _ = listener.accept()
             threading.Thread(target=_handle, args=(conn,), daemon=True).start()
-        except Exception:
-            pass
 
 
-def client(host, port, duration):
-    """One persistent TCP connection held open for `duration` seconds."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    s.settimeout(5)
-    s.connect((host, port))
-    start = time.time()
-    sent = 0
-    while time.time() - start < duration:
-        try:
-            s.sendall(b"x" * 1024)
+def _wait(next_send, deadline):
+    delay = min(next_send, deadline)-time.monotonic()
+    if delay > 0:
+        time.sleep(delay)
+
+
+def client(host, port, duration, rate=10.0):
+    """Send one 1024-byte application write per tick; rate is writes/second."""
+    duration, rate = positive(duration), positive(rate)
+    with socket.create_connection((host, port), timeout=min(5, duration)) as sock:
+        sock.settimeout(min(2, duration))
+        start = time.monotonic()
+        deadline, next_send = start+duration, start
+        sent = 0
+        while time.monotonic() < deadline:
+            sock.sendall(b'x'*1024)
             sent += 1024
-            time.sleep(0.1)
-        except Exception:
-            break
-    s.close()
-    print("tcp_tools: client sent %d bytes in %ds" % (sent, duration), flush=True)
+            next_send = max(next_send+1.0/rate, time.monotonic())
+            _wait(next_send, deadline)
+    print('tcp_tools: client sent %d bytes in %gs (rate=%g writes/s)' %
+          (sent, duration, rate), flush=True)
+    return sent
 
 
-def attack(host, port, rate, duration):
-    """Open ~`rate` distinct TCP connections per second for `duration` secs.
-
-    Every connect() uses a fresh ephemeral source port, so each connection is
-    a distinct TCP five-tuple -> a new flow that the controller observes.
-    """
-    deadline = time.time() + duration
-    interval = 1.0 / max(float(rate), 1e-9)
-    count = 0
-    next_t = time.time()
-    while time.time() < deadline:
+def attack(host, port, rate, duration, start_file=None):
+    """One fresh source socket per attempt; no catch-up bursts after a timeout."""
+    duration, rate = positive(duration), positive(rate)
+    start = time.monotonic()
+    if start_file:
+        path = Path(start_file)
+        temp = path.with_suffix('.tmp')
+        temp.write_text(json.dumps({'epoch':time.time(), 'monotonic':start}))
+        temp.replace(path)
+    deadline, next_send = start+duration, start
+    attempts = successes = 0
+    while time.monotonic() < deadline:
+        attempts += 1
         try:
-            s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            s.settimeout(2)
-            s.connect((host, port))
-            s.close()
-            count += 1
-        except Exception:
-            pass
-        next_t += interval
-        sleep = next_t - time.time()
-        if sleep > 0:
-            time.sleep(sleep)
-    eff = count / max(duration, 1e-9)
-    print("tcp_tools: attack opened %d connections in %ds (%.2f conn/s)"
-          % (count, duration, eff), flush=True)
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+                sock.settimeout(max(.001, min(.25, deadline-time.monotonic())))
+                sock.connect((host, port))
+                successes += 1
+        except OSError:
+            pass  # A mitigated connection is an expected failed attempt.
+        next_send = max(next_send+1.0/rate, time.monotonic())
+        _wait(next_send, deadline)
+    print('tcp_tools: attack opened %d connections in %gs '
+          '(attempts=%d, successful=%.2f conn/s, requested=%g attempts/s)' %
+          (successes, duration, attempts, successes/duration, rate), flush=True)
+    if successes == 0:
+        raise RuntimeError('No TCP connection succeeded; verify destination and listener')
+    return successes
 
 
-if __name__ == "__main__":
-    if len(sys.argv) < 2:
-        sys.exit("usage: tcp_tools.py {server|client|attack} ...")
-    cmd = sys.argv[1]
-    if cmd == "server":
-        server(int(sys.argv[2]))
-    elif cmd == "client":
-        client(sys.argv[2], int(sys.argv[3]), int(sys.argv[4]))
-    elif cmd == "attack":
-        attack(sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), int(sys.argv[5]))
-    else:
-        sys.exit("unknown command: %s" % cmd)
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='mode', required=True)
+    service = sub.add_parser('server')
+    service.add_argument('port', type=port_number)
+    for mode in ['client', 'attack']:
+        command = sub.add_parser(mode)
+        command.add_argument('host')
+        command.add_argument('port', type=port_number)
+        if mode == 'attack':
+            command.add_argument('rate', type=positive)
+        command.add_argument('duration', type=positive)
+        if mode == 'client':
+            command.add_argument('--rate', type=positive, default=10.0)
+        else:
+            command.add_argument('--start-file')
+    args = parser.parse_args()
+    try:
+        if args.mode == 'server':
+            server(args.port)
+        elif args.mode == 'client':
+            client(args.host, args.port, args.duration, args.rate)
+        else:
+            attack(args.host, args.port, args.rate, args.duration, args.start_file)
+    except (OSError, RuntimeError, ValueError) as error:
+        print('ERROR: '+str(error), file=sys.stderr, flush=True)
+        return 1
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

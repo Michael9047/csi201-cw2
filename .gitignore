@@ -23,3 +23,7 @@ venv/
 /Report*
 /build_report_skeleton.py
 /代码实现规划.md
+
+/Codes/runs/
+/Codes/controller_state.json*
+/Codes/attack-*.start.json*

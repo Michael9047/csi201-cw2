@@ -1,82 +1,79 @@
 #!/usr/bin/env python3
-"""Task 2 + Task 4 - Ryu SDN controller for NetGuardian.
-
-Implements, in one Ryu app:
-  * Layer-2 learning switch (MAC -> port table per switch, Packet_In handling,
-    per-flow forwarding with idle_timeout=5, persistent table-miss rule);
-  * Layer-3 enterprise policy (Table 2): Guest h6 -> h7 is DROPped;
-  * Intrusion detection: new TCP flows identified by the five-tuple, a
-    configurable new-flow creation rate over a configurable interval;
-  * Automatic mitigation: high-priority DROP rule with a finite hard_timeout
-    so h8 is automatically restored.
-
-Run together with the monitoring app:
-    ryu-manager controller.py monitoring.py
-"""
+"""Task 2/4: learning, policy, stats-corroborated per-source SYN rate and mitigation."""
+from collections import Counter, deque
 import csv
 import os
 import time
 
 from ryu.base import app_manager
 from ryu.controller import ofp_event
-from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
+from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, DEAD_DISPATCHER, set_ev_cls
 from ryu.ofproto import ofproto_v1_3
 from ryu.lib import hub
 from ryu.lib.packet import packet, ethernet, ether_types, ipv4, tcp, udp
 
-from config import (
-    SERVER_IP, DENIED_TO_SERVER,
-    IDLE_TIMEOUT, MONITOR_INTERVAL, DETECT_THRESHOLD, MITIGATION_TIMEOUT,
-    P_TABLE_MISS, P_L2_FORWARD, P_L3_DENY, P_IDS_DROP,
-    SECURITY_EVENTS_CSV,
-)
+from common import ensure_csv, write_json
+from sdn_events import EventStatsSample
+from config import (SERVER_IP, DENIED_TO_SERVER, MONITOR_INTERVAL, DETECT_THRESHOLD,
+    MITIGATION_TIMEOUT, IDLE_TIMEOUT, P_TABLE_MISS, P_L2_FORWARD, P_L3_DENY,
+    P_IDS_DROP, SECURITY_EVENTS_CSV, CONTROLLER_STATE_JSON, BARRIER_TIMEOUT)
 
-# drop Link-Layer Discovery Protocol (0x88cc) to avoid broadcast loops
 _ETH_LLDP = 0x88CC
-# five-tuple entries older than this (seconds) are pruned from the seen cache
 _FLOW_SEEN_TTL = 60.0
+SECURITY_HEADER = ['timestamp','source_ip','measured_rate','threshold','action',
+                   'alert_epoch','mitigation_epoch','status','sample_id',
+                   'confirmed_switches','session_id','mitigation_response_s',
+                   'alert_monotonic','mitigation_monotonic']
 
 
 class NetGuardianController(app_manager.RyuApp):
     OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]
 
     def __init__(self, *args, **kwargs):
-        super(NetGuardianController, self).__init__(*args, **kwargs)
-        self.mac_to_port = {}           # dpid -> {mac: in_port}
-        self.datapaths = {}             # dpid -> datapath object
-        # IDS state ---------------------------------------------------------
-        self.seen_tcp_flows = {}        # five-tuple -> epoch (first seen)
-        self.new_flow_total = 0         # new TCP flows in the current interval
-        self.new_flow_by_src = {}       # src_ip -> count in current interval
-        self.active_flows = {}          # dpid -> last active flow count (stats)
-        self.last_mitigation_epoch = 0.0  # cooldown: no re-alert while active
-        self._init_security_csv()
-        # detection loop runs as a green thread in the Ryu event loop
-        self.monitor_thread = hub.spawn(self._ids_loop)
+        super().__init__(*args, **kwargs)
+        self.mac_to_port = {}
+        self.datapaths = {}
+        self.ready = set()
+        self.seen_tcp_flows = {}
+        self.pending_syn = deque()
+        self.active_flows = {}
+        self.pending_mitigations = {}
+        self.mitigations = {}
+        self.barriers = {}
+        self.flow_mods = {}
+        self.session_id = 0
+        ensure_csv(SECURITY_EVENTS_CSV, SECURITY_HEADER)
+        self._dump_state()
+        self.threads.append(hub.spawn(self._watchdog))
 
-    # ------------------------------------------------------------------ util
-    @staticmethod
-    def _init_security_csv():
-        if not os.path.exists(SECURITY_EVENTS_CSV):
-            with open(SECURITY_EVENTS_CSV, "w", newline="") as f:
-                w = csv.writer(f)
-                w.writerow(["timestamp", "source_ip", "measured_rate",
-                            "threshold", "action", "alert_epoch",
-                            "mitigation_epoch"])
+    def start(self):
+        if app_manager.lookup_service_brick('Monitoring') is None:
+            raise RuntimeError('Start both apps: ryu-manager controller.py monitoring.py')
+        return super().start()
 
-    def add_flow(self, datapath, priority, match, actions,
-                 idle_timeout=0, hard_timeout=0):
-        ofproto = datapath.ofproto
+    def _dump_state(self):
+        write_json(CONTROLLER_STATE_JSON, {'format':1,'pid':os.getpid(),
+            'session_id':self.session_id, 'connected':sorted(self.datapaths),
+            'ready':sorted(self.ready), 'seen_tcp_flows':len(self.seen_tcp_flows),
+            'pending_syn':len(self.pending_syn),
+            'pending_mitigations':len(self.pending_mitigations),
+            'mitigations':list(self.mitigations)})
+
+    def add_flow(self, datapath, priority, match, actions, idle_timeout=0, hard_timeout=0):
         parser = datapath.ofproto_parser
-        inst = []
-        if actions:
-            inst = [parser.OFPInstructionActions(ofproto.OFPIT_APPLY_ACTIONS,
-                                                 actions)]
-        mod = parser.OFPFlowMod(datapath=datapath, priority=priority,
-                                match=match, instructions=inst,
-                                idle_timeout=idle_timeout,
-                                hard_timeout=hard_timeout)
-        datapath.send_msg(mod)
+        instructions = [parser.OFPInstructionActions(datapath.ofproto.OFPIT_APPLY_ACTIONS, actions)] if actions else []
+        mod = parser.OFPFlowMod(datapath=datapath, priority=priority, match=match,
+            instructions=instructions, idle_timeout=idle_timeout, hard_timeout=hard_timeout)
+        datapath.set_xid(mod)
+        if datapath.send_msg(mod) is False:
+            raise RuntimeError('Switch disconnected before FlowMod was queued')
+        return mod
+
+    def _barrier(self, dp, purpose, source=None):
+        request = dp.ofproto_parser.OFPBarrierRequest(dp)
+        dp.set_xid(request)
+        self.barriers[(dp.id,request.xid)] = (purpose,source)
+        dp.send_msg(request)
 
     @staticmethod
     def _build_match(parser, in_port, eth, ip_pkt, tp_pkt):
@@ -101,24 +98,43 @@ class NetGuardianController(app_manager.RyuApp):
             attrs["eth_type"] = eth.ethertype
         return parser.OFPMatch(**attrs)
 
-    # ------------------------------------------------------------- switches
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def _switch_features_handler(self, ev):
-        datapath = ev.msg.datapath
-        ofproto = datapath.ofproto
-        parser = datapath.ofproto_parser
-        self.datapaths[datapath.id] = datapath
-        self.mac_to_port.setdefault(datapath.id, {})
+        dp = ev.msg.datapath
+        if not self.datapaths:
+            self.session_id += 1
+        self.datapaths[dp.id] = dp
+        self.mac_to_port[dp.id] = {}
+        self.add_flow(dp, P_TABLE_MISS, dp.ofproto_parser.OFPMatch(),
+            [dp.ofproto_parser.OFPActionOutput(dp.ofproto.OFPP_CONTROLLER,dp.ofproto.OFPCML_NO_BUFFER)])
+        self._barrier(dp, 'ready')
+        self._dump_state()
+        self.logger.info('switch %s connected (OpenFlow 1.3)',dp.id)
 
-        # table-miss: priority 0 -> send to CONTROLLER, never expires.
-        match = parser.OFPMatch()
-        actions = [parser.OFPActionOutput(ofproto.OFPP_CONTROLLER,
-                                          ofproto.OFPCML_NO_BUFFER)]
-        self.add_flow(datapath, P_TABLE_MISS, match, actions)
-        self.logger.info("switch %016x connected (OpenFlow 1.3); table-miss "
-                         "installed", datapath.id)
+    @set_ev_cls(ofp_event.EventOFPStateChange, DEAD_DISPATCHER)
+    def _disconnected(self, ev):
+        dp = ev.datapath
+        if self.datapaths.get(dp.id) is not dp:
+            return
+        self.datapaths.pop(dp.id)
+        self.mac_to_port.pop(dp.id,None)
+        self.active_flows.pop(dp.id,None)
+        self.ready.discard(dp.id)
+        for source, pending in list(self.pending_mitigations.items()):
+            if dp.id in pending['waiting']:
+                self._fail_mitigation(source,'switch disconnected before confirmation')
+        self.barriers = {key:value for key,value in self.barriers.items() if key[0] != dp.id}
+        self.flow_mods = {key:value for key,value in self.flow_mods.items() if key[0] != dp.id}
+        if not self.datapaths:
+            self.seen_tcp_flows.clear()
+            self.pending_syn.clear()
+            self.pending_mitigations.clear()
+            self.mitigations.clear()
+            self.active_flows.clear()
+            self.barriers.clear()
+            self.flow_mods.clear()
+        self._dump_state()
 
-    # ------------------------------------------------------------ packet in
     @set_ev_cls(ofp_event.EventOFPPacketIn, MAIN_DISPATCHER)
     def _packet_in_handler(self, ev):
         msg = ev.msg
@@ -150,16 +166,12 @@ class NetGuardianController(app_manager.RyuApp):
         udp_pkt = pkt.get_protocol(udp.udp)
         tp_pkt = tcp_pkt or udp_pkt
 
-        # (b) Task 4: five-tuple tracking for new TCP flows
-        if ip_pkt is not None and tcp_pkt is not None:
-            five = (ip_pkt.src, ip_pkt.dst, tcp_pkt.src_port,
-                    tcp_pkt.dst_port, 6)
-            now = time.time()
-            if five not in self.seen_tcp_flows:
-                self.seen_tcp_flows[five] = now
-                self.new_flow_total += 1
-                self.new_flow_by_src[ip_pkt.src] = \
-                    self.new_flow_by_src.get(ip_pkt.src, 0) + 1
+        # Count initiator SYNs only; never attribute h7 reply flows to a client.
+        if (ip_pkt is not None and tcp_pkt is not None
+                and ip_pkt.dst == SERVER_IP and ip_pkt.src != SERVER_IP
+                and ip_pkt.src not in DENIED_TO_SERVER
+                and tcp_pkt.bits & 2 and not tcp_pkt.bits & 16):
+            self._observe_syn(ip_pkt, tcp_pkt, dpid)
 
         # (c) Task 2: Layer-3 policy (Guest h6 -> h7 is denied)
         if (ip_pkt is not None and ip_pkt.dst == SERVER_IP
@@ -190,68 +202,137 @@ class NetGuardianController(app_manager.RyuApp):
                                   in_port=in_port, actions=actions, data=data)
         datapath.send_msg(out)
 
-    # --------------------------------------------------------------- stats
-    @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
-    def _flow_stats_reply_handler(self, ev):
-        datapath = ev.msg.datapath
-        active = 0
-        for stat in ev.msg.body:
-            if stat.priority != P_TABLE_MISS:
-                active += 1
-        self.active_flows[datapath.id] = active
+    def _observe_syn(self, ip_pkt, tcp_pkt, dpid):
+        five = (ip_pkt.src,ip_pkt.dst,tcp_pkt.src_port,tcp_pkt.dst_port,6)
+        existing = self.seen_tcp_flows.get(five)
+        if existing is not None:
+            existing['dpids'].add(dpid)
+            return
+        observed = {'time':time.monotonic(),'five':five,'dpids':{dpid}}
+        self.seen_tcp_flows[five] = observed
+        self.pending_syn.append(observed)
 
-    # ----------------------------------------------------------- IDS loop
-    def _ids_loop(self):
+    @set_ev_cls(EventStatsSample)
+    def _stats_sample(self, ev):
+        sample = ev.sample
+        interval = sample['interval_s']
+        if interval <= 0 or not sample['switches']:
+            return
+        self.active_flows = {dpid:data['active_flows'] for dpid,data in sample['switches'].items()}
+        counts = Counter()
+        while self.pending_syn and self.pending_syn[0]['time'] <= sample['cutoff']:
+            observed = self.pending_syn.popleft()
+            if observed['time'] < sample['window_start']:
+                self.logger.warning('New-flow observation fell in an incomplete statistics window')
+                continue
+            # Packet_In supplies identity/time. The corresponding complete
+            # switch sample must confirm a forward entry or ingress activity.
+            confirmed = any(dpid in sample['switches'] and
+                (observed['five'] in sample['switches'][dpid]['forward_fives'] or
+                 sample['switches'][dpid]['rx_packets_delta'] > 0)
+                for dpid in observed['dpids'])
+            if confirmed:
+                counts[observed['five'][0]] += 1
+            else:
+                self.logger.warning('SYN lacks corroborating switch statistics: %s',observed['five'])
+        for source, count in counts.items():
+            rate = count/interval
+            self.logger.info('FLOW RATE source=%s new_flows=%s interval=%.6fs rate=%.6f threshold=%s sample=%s',
+                             source,count,interval,rate,DETECT_THRESHOLD,sample['sample_id'])
+            if (rate > DETECT_THRESHOLD and source not in self.pending_mitigations
+                    and time.monotonic() >= self.mitigations.get(source,0)):
+                self._trigger_alert(source,rate,sample['sample_id'])
+        now = time.monotonic()
+        self.seen_tcp_flows = {five:observed for five,observed in self.seen_tcp_flows.items()
+                              if now-observed['time'] <= _FLOW_SEEN_TTL}
+        self._dump_state()
+
+    def _trigger_alert(self, src_ip, rate, sample_id=0):
+        if src_ip == SERVER_IP or not self.datapaths:
+            raise ValueError('Mitigation requires a client source and connected switches')
+        now = time.monotonic()
+        pending = {'source':src_ip,'rate':rate,'sample_id':sample_id,
+            'alert_epoch':time.time(),'alert_mono':now,'deadline':now+BARRIER_TIMEOUT,
+            'waiting':set(self.datapaths),'confirmed':set()}
+        self.pending_mitigations[src_ip] = pending
+        self.logger.warning('IDS ALERT timestamp=%.6f source=%s rate=%.6f > threshold=%s',
+                            pending['alert_epoch'],src_ip,rate,DETECT_THRESHOLD)
+        try:
+            for dp in list(self.datapaths.values()):
+                match = dp.ofproto_parser.OFPMatch(eth_type=0x800,ipv4_src=src_ip,ipv4_dst=SERVER_IP)
+                mod = self.add_flow(dp,P_IDS_DROP,match,[],hard_timeout=MITIGATION_TIMEOUT)
+                self.flow_mods[(dp.id,mod.xid)] = src_ip
+                self._barrier(dp,'mitigation',src_ip)
+        except RuntimeError as error:
+            self._fail_mitigation(src_ip,str(error))
+        self._dump_state()
+
+    @set_ev_cls(ofp_event.EventOFPBarrierReply, MAIN_DISPATCHER)
+    def _barrier_reply(self, ev):
+        msg = ev.msg
+        purpose, source = self.barriers.pop((msg.datapath.id,msg.xid),(None,None))
+        if purpose == 'ready':
+            self.ready.add(msg.datapath.id)
+            self._dump_state()
+        elif purpose == 'mitigation' and source in self.pending_mitigations:
+            pending = self.pending_mitigations[source]
+            pending['waiting'].discard(msg.datapath.id)
+            pending['confirmed'].add(msg.datapath.id)
+            if not pending['waiting']:
+                self.pending_mitigations.pop(source)
+                confirmed_epoch = time.time()
+                confirmed_mono = time.monotonic()
+                self.mitigations[source] = confirmed_mono+MITIGATION_TIMEOUT
+                self._write_security(pending,'MITIGATED',confirmed_epoch,
+                                     confirmed_mono-pending['alert_mono'])
+                self._forget_requests(source)
+                self.logger.info('MITIGATION CONFIRMED source=%s switches=%s response=%.6fs',
+                                 source,sorted(pending['confirmed']),confirmed_mono-pending['alert_mono'])
+                self._dump_state()
+
+    @set_ev_cls(ofp_event.EventOFPErrorMsg)
+    def _error(self, ev):
+        msg = ev.msg
+        source = self.flow_mods.get((msg.datapath.id,msg.xid))
+        self.logger.error('OpenFlow error dp=%s xid=%s type=%s code=%s',
+                          msg.datapath.id,msg.xid,msg.type,msg.code)
+        if source in self.pending_mitigations:
+            self._fail_mitigation(source,'switch rejected FlowMod')
+
+    def _write_security(self, pending, status, confirmed_epoch='', response=''):
+        # Epochs support inter-process correlation; response uses a monotonic clock.
+        with open(SECURITY_EVENTS_CSV,'a',newline='') as stream:
+            csv.writer(stream).writerow([
+                time.strftime('%Y-%m-%d %H:%M:%S',time.localtime(pending['alert_epoch'])),
+                pending['source'],'%.9f'%pending['rate'],DETECT_THRESHOLD,
+                'DROP %s -> %s'%(pending['source'],SERVER_IP),
+                '%.9f'%pending['alert_epoch'],('%.9f'%confirmed_epoch) if confirmed_epoch != '' else '',
+                status,pending['sample_id'],' '.join(map(str,sorted(pending['confirmed']))),self.session_id,
+                ('%.9f'%response) if response != '' else '',
+                '%.9f'%pending['alert_mono'],
+                ('%.9f'%(pending['alert_mono']+response)) if response != '' else ''])
+
+    def _forget_requests(self, source):
+        self.flow_mods = {key:value for key,value in self.flow_mods.items() if value != source}
+        self.barriers = {key:value for key,value in self.barriers.items() if value[1] != source}
+
+    def _fail_mitigation(self, source, reason):
+        pending = self.pending_mitigations.pop(source,None)
+        if pending is not None:
+            self._write_security(pending,'FAILED: '+reason)
+            self._forget_requests(source)
+            self.logger.error('MITIGATION FAILED source=%s reason=%s',source,reason)
+            self._dump_state()
+
+    def _watchdog(self):
         while True:
-            hub.sleep(MONITOR_INTERVAL)
-            # (a) corroborate with OpenFlow flow statistics (Task 3)
-            for datapath in self.datapaths.values():
-                datapath.send_msg(datapath.ofproto_parser
-                                  .OFPFlowStatsRequest(datapath))
-            # (b) evaluate the new-flow creation rate
-            interval = float(MONITOR_INTERVAL) or 1.0
-            rate = self.new_flow_total / interval
-            top_src = None
-            if self.new_flow_by_src:
-                top_src = max(self.new_flow_by_src,
-                              key=self.new_flow_by_src.get)
-            if rate > DETECT_THRESHOLD and \
-                    time.time() - self.last_mitigation_epoch >= MITIGATION_TIMEOUT:
-                self._trigger_alert(top_src or "unknown", rate)
-            # reset the interval counters
-            self.new_flow_total = 0
-            self.new_flow_by_src = {}
-            self._prune_seen_flows()
-
-    def _prune_seen_flows(self):
-        now = time.time()
-        stale = [k for k, ts in self.seen_tcp_flows.items()
-                 if now - ts > _FLOW_SEEN_TTL]
-        for k in stale:
-            del self.seen_tcp_flows[k]
-
-    def _trigger_alert(self, src_ip, rate):
-        alert_epoch = time.time()
-        self.last_mitigation_epoch = alert_epoch
-        # install a high-priority DROP on every switch for src_ip -> h7
-        for datapath in self.datapaths.values():
-            parser = datapath.ofproto_parser
-            match = parser.OFPMatch(eth_type=0x0800, ipv4_src=src_ip,
-                                    ipv4_dst=SERVER_IP)
-            self.add_flow(datapath, P_IDS_DROP, match, [],
-                          hard_timeout=MITIGATION_TIMEOUT)
-        mitigation_epoch = time.time()
-
-        msg = ("IDS ALERT: %s rate %.2f new-flows/s > threshold %d; "
-               "DROP installed (hard_timeout=%ds)"
-               % (src_ip, rate, DETECT_THRESHOLD, MITIGATION_TIMEOUT))
-        self.logger.warning(msg)
-        print(msg, flush=True)
-
-        with open(SECURITY_EVENTS_CSV, "a", newline="") as f:
-            w = csv.writer(f)
-            w.writerow([time.strftime("%Y-%m-%d %H:%M:%S",
-                                      time.localtime(alert_epoch)),
-                        src_ip, "%.2f" % rate, DETECT_THRESHOLD,
-                        "DROP %s -> %s" % (src_ip, SERVER_IP),
-                        "%.6f" % alert_epoch, "%.6f" % mitigation_epoch])
+            hub.sleep(.1)
+            now = time.monotonic()
+            for source,pending in list(self.pending_mitigations.items()):
+                if now > pending['deadline']:
+                    self._fail_mitigation(source,'barrier confirmation timeout')
+            expired = [source for source,deadline in self.mitigations.items() if now >= deadline]
+            for source in expired:
+                self.mitigations.pop(source)
+            if expired:
+                self._dump_state()

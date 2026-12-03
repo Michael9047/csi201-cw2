@@ -8,6 +8,10 @@ and h1-h8, with the IP/MAC assignments from Table 1.
     sudo python3 topology.py --pingall  # deploy + run pingall first
 """
 import argparse
+import subprocess
+import time
+
+from common import stop_process
 
 from mininet.topo import Topo
 from mininet.net import Mininet
@@ -35,7 +39,17 @@ SWITCHES = ["s1", "s2", "s3"]
 
 class OF13Switch(OVSSwitch):
     """OVS switch pinned to OpenFlow 1.3 (class-level, applied at startup)."""
-    protocols = OF13
+    def __init__(self, name, **params):
+        params['protocols'] = OF13
+        super().__init__(name, **params)
+
+
+class EnterpriseNet(Mininet):
+    def stop(self):
+        for process in getattr(self, '_cw2_processes', []):
+            stop_process(process)
+        self._cw2_processes = []
+        super().stop()
 
 
 class EnterpriseTopo(Topo):
@@ -43,7 +57,8 @@ class EnterpriseTopo(Topo):
         for s in SWITCHES:
             self.addSwitch(s)
         for h, s in HOST_TO_SWITCH.items():
-            self.addHost(h)
+            ip, mac = HOSTS[h]
+            self.addHost(h, ip="%s/%d" % (ip, NET_PREFIX), mac=mac)
             self.addLink(h, s)
         for a, b in SWITCH_LINKS:
             self.addLink(a, b)
@@ -53,24 +68,33 @@ def build_net(ip=CONTROLLER_IP, port=CONTROLLER_PORT):
     """Start Mininet with the enterprise topology and return the live net."""
     setLogLevel("info")
     topo = EnterpriseTopo()
-    net = Mininet(topo=topo,
-                  controller=lambda name: RemoteController(name, ip=ip, port=port),
-                  switch=OF13Switch,
-                  autoSetMacs=False)
-    net.start()
+    net = EnterpriseNet(topo=topo,
+                        controller=lambda name: RemoteController(name, ip=ip, port=port),
+                        switch=OF13Switch, autoSetMacs=False)
+    try:
+        net.start()
+        deadline = time.monotonic()+20
+        while time.monotonic() < deadline:
+            ready = True
+            for switch in net.switches:
+                if not switch.connected():
+                    ready = False
+                    break
+                rules = subprocess.check_output(
+                    ['ovs-ofctl', '-O', OF13, 'dump-flows', switch.name],
+                    universal_newlines=True, timeout=2)
+                if 'priority=0' not in rules or 'CONTROLLER' not in rules:
+                    ready = False
+                    break
+            if ready:
+                info("*** NetGuardian topology ready (all switches OpenFlow 1.3)\n")
+                return net
+            time.sleep(.1)
+        raise RuntimeError('Switches/table-miss did not become ready within 20 seconds')
+    except Exception:
+        net.stop()
+        raise
 
-    # Assign the fixed IP and MAC from Table 1.
-    for h, (ip_addr, mac) in HOSTS.items():
-        node = net.get(h)
-        node.setMAC(mac)
-        node.setIP(ip_addr, prefixLen=NET_PREFIX)
-
-    # Double-guard: force the OVS bridges to OpenFlow 1.3.
-    for s in SWITCHES:
-        net.get(s).cmd("ovs-vsctl set Bridge %s protocols=%s" % (s, OF13))
-
-    info("*** NetGuardian enterprise topology deployed (OpenFlow 1.3)\n")
-    return net
 
 
 def main():
@@ -81,10 +105,12 @@ def main():
     args = ap.parse_args()
 
     net = build_net(args.ip, args.port)
-    if args.pingall:
-        net.pingAll()
-    CLI(net)          # let the user run nodes/net/dump/pingall interactively
-    net.stop()
+    try:
+        if args.pingall and net.pingAll() != 0:
+            raise RuntimeError('Topology connectivity check failed')
+        CLI(net)
+    finally:
+        net.stop()
 
 
 if __name__ == "__main__":

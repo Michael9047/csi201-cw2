@@ -58,7 +58,7 @@ MITIGATION_TIMEOUT = 30       # sec; hard_timeout of the IDS DROP rule
 # ---------------------------------------------------------------------------
 TCP_SERVER_PORT  = 5001       # TCP port that h7 listens on
 DEFAULT_DURATION = 10         # sec; experiment duration
-DEFAULT_RATE     = 20.0       # attack: new connections opened per second
+DEFAULT_RATE     = 20.0       # ICMP packets/s; TCP writes/s; attack connections/s
 
 # ---------------------------------------------------------------------------
 # Flow-table priorities (higher wins; critical for correctness)
@@ -71,7 +71,12 @@ P_IDS_DROP    = 40            # IDS mitigation h8 -> h7 DROP (hard_timeout)
 # ---------------------------------------------------------------------------
 # Output files (written next to this file regardless of the shell CWD)
 # ---------------------------------------------------------------------------
-BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+BASE_DIR = os.environ.get("NETGUARDIAN_OUTPUT_DIR", os.path.dirname(os.path.abspath(__file__)))
+os.makedirs(BASE_DIR, exist_ok=True)
 MONITORING_CSV      = os.path.join(BASE_DIR, "monitoring.csv")
 SECURITY_EVENTS_CSV = os.path.join(BASE_DIR, "security_events.csv")
 RESULTS_CSV         = os.path.join(BASE_DIR, "results.csv")
+
+CONTROLLER_STATE_JSON = os.path.join(BASE_DIR, "controller_state.json")
+BARRIER_TIMEOUT = 3.0
+STATS_TIMEOUT = 1.5

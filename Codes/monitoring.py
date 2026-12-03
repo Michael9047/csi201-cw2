@@ -1,179 +1,156 @@
 #!/usr/bin/env python3
-"""Task 3 - Network monitoring (Ryu app) + graph generation.
-
-Run as a Ryu app (alongside controller.py) to periodically collect OpenFlow
-flow and port statistics from every switch, record them in CSV, and produce
-the two required labelled graphs.
-
-    ryu-manager controller.py monitoring.py        # collect stats -> CSV
-
-    python3 monitoring.py --plot monitoring.csv    # make the two graphs
-"""
+"""Task 3: one correlated flow/port poller and per-interval monitoring graphs."""
 import csv
+from datetime import datetime
 import os
 import sys
 import time
 
 from ryu.base import app_manager
 from ryu.controller import ofp_event
-from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, set_ev_cls
+from ryu.controller.handler import DEAD_DISPATCHER, CONFIG_DISPATCHER, set_ev_cls
 from ryu.ofproto import ofproto_v1_3
 from ryu.lib import hub
 
-from config import MONITOR_INTERVAL, P_TABLE_MISS, MONITORING_CSV
+from sdn_events import EventStatsSample
+from common import ensure_csv
+from config import MONITOR_INTERVAL, STATS_TIMEOUT, P_TABLE_MISS, MONITORING_CSV
 
-CSV_HEADER = ["timestamp", "dpid", "active_flows", "flow_packets",
-              "flow_bytes", "avg_flow_duration_s", "port_rx_pkts",
-              "port_tx_pkts", "port_rx_bytes", "port_tx_bytes"]
-
-
-def _empty_acc():
-    return {"flows": 0, "packets": 0, "bytes": 0, "dur": 0.0, "flow_n": 0,
-            "port_rx_pkts": 0, "port_tx_pkts": 0,
-            "port_rx_bytes": 0, "port_tx_bytes": 0}
+CSV_HEADER = ['timestamp','dpid','active_flows','flow_packets','flow_bytes',
+              'avg_flow_duration_s','port_rx_pkts','port_tx_pkts',
+              'port_rx_bytes','port_tx_bytes','interval_rx_bytes','interval_tx_bytes',
+              'interval_rx_pkts','sample_id','session_id','interval_s']
 
 
 class Monitoring(app_manager.RyuApp):
     OFP_VERSIONS = [ofproto_v1_3.OFP_VERSION]
+    _EVENTS = [EventStatsSample]
 
     def __init__(self, *args, **kwargs):
-        super(Monitoring, self).__init__(*args, **kwargs)
+        super().__init__(*args, **kwargs)
         self.datapaths = {}
-        self.acc = {}                 # dpid -> accumulated stats (one interval)
-        self.pending_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-        self._init_csv()
-        self.monitor_thread = hub.spawn(self._loop)
-
-    @staticmethod
-    def _init_csv():
-        if not os.path.exists(MONITORING_CSV):
-            with open(MONITORING_CSV, "w", newline="") as f:
-                csv.writer(f).writerow(CSV_HEADER)
+        self.pending = {}
+        self.cycle = None
+        self.previous = {}
+        self.sample_id = self.session_id = 0
+        self.last_poll = time.monotonic()
+        ensure_csv(MONITORING_CSV, CSV_HEADER)
+        self.threads.append(hub.spawn(self._loop))
 
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def _switch_features_handler(self, ev):
         dp = ev.msg.datapath
+        if not self.datapaths:
+            self.session_id += 1
+            self.last_poll = time.monotonic()
         self.datapaths[dp.id] = dp
-        self.acc.setdefault(dp.id, _empty_acc())
 
-    # -------------------------------------------------------------- loop
+    @set_ev_cls(ofp_event.EventOFPStateChange, DEAD_DISPATCHER)
+    def _disconnected(self, ev):
+        dp = ev.datapath
+        if self.datapaths.get(dp.id) is dp:
+            self.datapaths.pop(dp.id, None)
+            self.previous.pop(dp.id, None)
+            self.pending.clear()
+            self.cycle = None
+
     def _loop(self):
         while True:
             hub.sleep(MONITOR_INTERVAL)
-            # flush data accumulated during the previous interval
-            self._flush()
-            self.pending_ts = time.strftime("%Y-%m-%d %H:%M:%S")
-            for dp in self.datapaths.values():
-                parser = dp.ofproto_parser
-                dp.send_msg(parser.OFPFlowStatsRequest(dp))
-                dp.send_msg(parser.OFPPortStatsRequest(dp, 0,
-                                                       dp.ofproto.OFPP_ANY))
+            self._poll()
 
-    def _flush(self):
-        if not self.acc:
+    def _poll(self):
+        now = time.monotonic()
+        if self.cycle is not None:
+            self.logger.error('Incomplete statistics sample %s discarded', self.sample_id)
+            self.cycle = None
+            self.pending.clear()
+        start, self.last_poll = self.last_poll, now
+        if not self.datapaths:
             return
-        with open(MONITORING_CSV, "a", newline="") as f:
-            w = csv.writer(f)
-            for dpid, a in self.acc.items():
-                avg_dur = (a["dur"] / a["flow_n"]) if a["flow_n"] else 0.0
-                w.writerow([self.pending_ts, dpid, a["flows"], a["packets"],
-                            a["bytes"], "%.4f" % avg_dur,
-                            a["port_rx_pkts"], a["port_tx_pkts"],
-                            a["port_rx_bytes"], a["port_tx_bytes"]])
-        for a in self.acc.values():
-            a.update(_empty_acc())
+        self.sample_id += 1
+        self.cycle = {'sample_id':self.sample_id, 'session_id':self.session_id,
+                      'window_start':start, 'cutoff':now, 'epoch':time.time(),
+                      'interval_s':now-start, 'switches':{
+                          dpid:{'flows':[], 'ports':[], 'done':set()}
+                          for dpid in self.datapaths}}
+        for dp in list(self.datapaths.values()):
+            for kind, request in [('flows', dp.ofproto_parser.OFPFlowStatsRequest(dp)),
+                                  ('ports', dp.ofproto_parser.OFPPortStatsRequest(dp, 0, dp.ofproto.OFPP_ANY))]:
+                dp.set_xid(request)
+                self.pending[(dp.id, request.xid)] = kind
+                dp.send_msg(request)
+        hub.spawn_after(STATS_TIMEOUT, self._expire, self.sample_id)
 
-    # ------------------------------------------------------------ replies
-    @set_ev_cls(ofp_event.EventOFPFlowStatsReply, MAIN_DISPATCHER)
+    def _expire(self, sample_id):
+        if self.cycle is not None and self.cycle['sample_id'] == sample_id:
+            self.logger.error('Statistics timeout for sample %s', sample_id)
+            self.cycle = None
+            self.pending.clear()
+
+    def _reply(self, msg, kind):
+        key = (msg.datapath.id, msg.xid)
+        if self.cycle is None or self.pending.get(key) != kind:
+            return  # Includes duplicate finals, stale cycles and other apps' requests.
+        data = self.cycle['switches'][msg.datapath.id]
+        data[kind].extend(msg.body)
+        if msg.flags & msg.datapath.ofproto.OFPMPF_REPLY_MORE:
+            return
+        self.pending.pop(key)
+        data['done'].add(kind)
+        if all(data['done'] == {'flows','ports'} for data in self.cycle['switches'].values()):
+            self._complete()
+
+    @set_ev_cls(ofp_event.EventOFPFlowStatsReply)
     def _flow_stats_reply_handler(self, ev):
-        dp = ev.msg.datapath
-        a = self.acc.setdefault(dp.id, _empty_acc())
-        for stat in ev.msg.body:
-            if stat.priority == P_TABLE_MISS:      # skip table-miss
-                continue
-            a["flows"] += 1
-            a["packets"] += stat.packet_count
-            a["bytes"] += stat.byte_count
-            a["dur"] += stat.duration_sec + stat.duration_nsec / 1e9
-            a["flow_n"] += 1
+        self._reply(ev.msg, 'flows')
 
-    @set_ev_cls(ofp_event.EventOFPPortStatsReply, MAIN_DISPATCHER)
+    @set_ev_cls(ofp_event.EventOFPPortStatsReply)
     def _port_stats_reply_handler(self, ev):
-        dp = ev.msg.datapath
-        a = self.acc.setdefault(dp.id, _empty_acc())
-        for stat in ev.msg.body:
-            a["port_rx_pkts"] += stat.rx_packets
-            a["port_tx_pkts"] += stat.tx_packets
-            a["port_rx_bytes"] += stat.rx_bytes
-            a["port_tx_bytes"] += stat.tx_bytes
+        self._reply(ev.msg, 'ports')
+
+    def _complete(self):
+        cycle, self.cycle = self.cycle, None
+        sample = {key:value for key,value in cycle.items() if key != 'switches'}
+        sample['switches'] = {}
+        rows = []
+        for dpid, raw in cycle['switches'].items():
+            flows = [flow for flow in raw['flows'] if flow.priority != P_TABLE_MISS]
+            ports = [port for port in raw['ports'] if port.port_no < ofproto_v1_3.OFPP_MAX]
+            current = {key:sum(getattr(port, key) for port in ports)
+                       for key in ['rx_packets','tx_packets','rx_bytes','tx_bytes']}
+            previous = self.previous.get(dpid, dict.fromkeys(current, 0))
+            delta = {key:max(0, value-previous[key]) for key,value in current.items()}
+            self.previous[dpid] = current
+            forward_fives = set()
+            for flow in flows:
+                match = dict(flow.match.items())
+                fields = ['ipv4_src','ipv4_dst','tcp_src','tcp_dst','ip_proto']
+                if match.get('ip_proto') == 6 and all(key in match for key in fields):
+                    forward_fives.add(tuple(match[key] for key in fields))
+            sample['switches'][dpid] = {'active_flows':len(flows),
+                'forward_fives':forward_fives, 'rx_packets_delta':delta['rx_packets'],
+                'flow_packets':sum(flow.packet_count for flow in flows)}
+            duration = sum(flow.duration_sec+flow.duration_nsec/1e9 for flow in flows)
+            rows.append([datetime.fromtimestamp(cycle['epoch']).isoformat(timespec='milliseconds'),
+                dpid, len(flows), sum(flow.packet_count for flow in flows),
+                sum(flow.byte_count for flow in flows), duration/len(flows) if flows else 0,
+                current['rx_packets'],current['tx_packets'],current['rx_bytes'],current['tx_bytes'],
+                delta['rx_bytes'],delta['tx_bytes'],delta['rx_packets'],cycle['sample_id'],
+                cycle['session_id'],cycle['interval_s']])
+        with open(MONITORING_CSV, 'a', newline='') as stream:
+            csv.writer(stream).writerows(rows)
+        self.send_event_to_observers(EventStatsSample(sample))
 
 
-# --------------------------------------------------------------------------
-# Graph generation (standalone; called via `python3 monitoring.py --plot`)
-# --------------------------------------------------------------------------
-def _group_by_timestamp(csv_path):
-    """Return (timestamps, active_flows_sum, bytes_sum) aggregated per interval."""
-    ts, flows, vol = [], [], []
-    agg = {}
-    with open(csv_path, newline="") as f:
-        for row in csv.DictReader(f):
-            t = row["timestamp"]
-            agg.setdefault(t, [0, 0])
-            agg[t][0] += int(row["active_flows"])
-            agg[t][1] += int(row["flow_bytes"])
-    for t in sorted(agg):
-        ts.append(t)
-        flows.append(agg[t][0])
-        vol.append(agg[t][1])
-    return ts, flows, vol
+from plotting import _group_by_timestamp, plot_monitoring
 
 
-def plot_monitoring(csv_path=MONITORING_CSV,
-                    out_flows="active_flows.png",
-                    out_volume="traffic_volume.png"):
+if __name__ == '__main__':
     try:
-        import matplotlib
-        matplotlib.use("Agg")
-        import matplotlib.pyplot as plt
-    except ImportError as e:
-        print("ERROR: matplotlib is not available (%s). "
-              "Generate the graphs from %s with gnuplot instead "
-              "(columns: active_flows, flow_bytes)." % (e, csv_path),
-              flush=True)
-        return False
-
-    ts, flows, vol = _group_by_timestamp(csv_path)
-    x = list(range(len(ts)))
-    if not x:
-        print("no monitoring data to plot", flush=True)
-        return False
-
-    plt.figure(figsize=(8, 4))
-    plt.plot(x, flows, marker="o", color="tab:blue")
-    plt.xlabel("monitoring interval")
-    plt.ylabel("active OpenFlow flows")
-    plt.title("Active OpenFlow flows over time")
-    plt.xticks(x, ts, rotation=45, fontsize=7)
-    plt.grid(True)
-    plt.tight_layout()
-    plt.savefig(out_flows, dpi=150)
-
-    plt.figure(figsize=(8, 4))
-    plt.plot(x, vol, marker="o", color="tab:orange")
-    plt.xlabel("monitoring interval")
-    plt.ylabel("traffic volume (bytes)")
-    plt.title("Traffic volume over time")
-    plt.xticks(x, ts, rotation=45, fontsize=7)
-    plt.grid(True)
-    plt.tight_layout()
-    plt.savefig(out_volume, dpi=150)
-
-    print("plots written: %s, %s" % (out_flows, out_volume), flush=True)
-    return True
-
-
-if __name__ == "__main__":
-    if len(sys.argv) >= 3 and sys.argv[1] == "--plot":
+        if len(sys.argv) != 3 or sys.argv[1] != '--plot':
+            raise ValueError('usage: python3 monitoring.py --plot monitoring.csv')
         plot_monitoring(sys.argv[2])
-    else:
-        sys.exit("usage: python3 monitoring.py --plot <monitoring.csv>")
+    except (ValueError,OSError,ImportError) as error:
+        print('ERROR: '+str(error),file=sys.stderr)
+        sys.exit(1)

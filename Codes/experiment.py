@@ -1,318 +1,338 @@
 #!/usr/bin/env python3
-"""Task 5 - System integration and performance evaluation.
+"""Task 5: strict functional acceptance and independently reset evaluation runs.
 
-One functional verification pass (Tasks 1-4), then five independent runs
-measuring the four metrics in Table 3, with averages written to results.csv.
-
-Requires controller.py + monitoring.py to be running first:
-    ryu-manager controller.py monitoring.py
-
-Then:
-    sudo python3 experiment.py                    # full run
-    sudo python3 experiment.py --functional-only  # verification only
-    sudo python3 experiment.py --eval-only --runs 5
+Start ryu-manager controller.py monitoring.py first. Every run rebuilds the
+network and verifies the controller has cleared all per-topology IDS state.
 """
 import argparse
 import csv
+from datetime import datetime
+import hashlib
+import json
+import math
 import os
+from pathlib import Path
 import re
+import statistics
+import subprocess
+import sys
 import time
+import uuid
 
-from mininet.log import setLogLevel
-
+from common import host_command, ping_counts, positive, stop_process, write_json
+from config import (HOSTS, SERVER_IP, TEST_IP, CONTROLLER_IP, CONTROLLER_PORT,
+                    TCP_SERVER_PORT, DETECT_THRESHOLD, MONITOR_INTERVAL,
+                    MITIGATION_TIMEOUT, BARRIER_TIMEOUT, CONTROLLER_STATE_JSON,
+                    SECURITY_EVENTS_CSV, MONITORING_CSV, RESULTS_CSV, P_IDS_DROP)
 from topology import build_net
-from config import (CONTROLLER_IP, CONTROLLER_PORT, SERVER_IP,
-                    TCP_SERVER_PORT, DETECT_THRESHOLD, MITIGATION_TIMEOUT,
-                    SECURITY_EVENTS_CSV, MONITORING_CSV, RESULTS_CSV)
+from traffic_generator import TCP_TOOLS, _start_server, run_icmp, run_normal_tcp, run_attack
 
-TCP_TOOLS = os.path.join(os.path.dirname(os.path.abspath(__file__)),
-                         "tcp_tools.py")
-SWITCHES = ["s1", "s2", "s3"]
+SWITCHES = ['s1','s2','s3']
+RESULT_HEADER = ['run','avg_rtt_ms','active_openflow_flows','intrusion_detection_s','mitigation_response_s']
 
 
-# --------------------------------------------------------------------------
-# robust small helpers (never raise on missing tools / missing data)
-# --------------------------------------------------------------------------
-def ping_rtt(net, src, dst_ip, count=10):
-    """Return average RTT in ms, or None if the ping could not be parsed."""
+def _require(condition, message):
+    if not condition:
+        raise RuntimeError(message)
+
+
+def read_csv(path):
+    if not Path(path).is_file():
+        return []
+    with open(path,newline='') as stream:
+        return [row for row in csv.DictReader(stream) if None not in row.values()]
+
+
+def controller_state():
     try:
-        out = net.get(src).cmd("ping -c %d %s" % (count, dst_ip))
-        m = re.search(r"min/avg/max/mdev = [\d.]+/([\d.]+)/", out)
-        if m:
-            return float(m.group(1))
-        m = re.search(r"= [\d.]+/([\d.]+)/[\d.]+/[\d.]+", out)
-        return float(m.group(1)) if m else None
-    except Exception as e:
-        print("    ping_rtt error: %s" % e, flush=True)
-        return None
+        state = json.loads(Path(CONTROLLER_STATE_JSON).read_text())
+        os.kill(int(state['pid']),0)
+        return state
+    except (OSError,ValueError,KeyError) as error:
+        raise RuntimeError('A live project controller is required; start controller.py monitoring.py') from error
+
+
+def wait_controller_idle(timeout=8):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        state = controller_state()
+        if (not state['connected'] and not state['seen_tcp_flows'] and
+                not state['pending_syn'] and not state['pending_mitigations'] and
+                not state['mitigations']):
+            return state
+        time.sleep(.1)
+    raise RuntimeError('Controller state did not reset after topology shutdown')
+
+
+def ping_result(net, src, dst_ip, count=3, timeout=1):
+    process = net.get(src).popen(['ping','-n','-c',str(count),'-i','.1','-W',str(timeout),dst_ip],
+                               stdout=subprocess.PIPE,stderr=subprocess.STDOUT,universal_newlines=True)
+    try:
+        output,_ = process.communicate(timeout=count*(timeout+.1)+2)
+    except subprocess.TimeoutExpired:
+        stop_process(process)
+        raise RuntimeError('Ping process exceeded its deadline')
+    sent,received = ping_counts(output)
+    _require(sent==count,'Ping did not send the requested number of probes')
+    return sent,received,output
 
 
 def ping_ok(net, src, dst_ip, count=3, timeout=1):
-    try:
-        out = net.get(src).cmd("ping -c %d -W %d %s" % (count, timeout, dst_ip))
-        return " 0% packet loss" in out
-    except Exception:
-        return False
+    sent,received,_ = ping_result(net,src,dst_ip,count,timeout)
+    return sent==received
+
+
+def ping_rtt(net, src, dst_ip, count=10):
+    sent,received,output = ping_result(net,src,dst_ip,count)
+    _require(sent==received,'RTT measurement lost probes')
+    match = re.search(r'min/avg/max/mdev = [\d.]+/([\d.]+)/',output)
+    _require(match is not None,'Cannot parse RTT statistics')
+    result = float(match.group(1))
+    _require(math.isfinite(result) and result>=0,'Invalid RTT measurement')
+    return result
+
+
+def flow_dump(net, switch):
+    return host_command(net.get(switch), ['ovs-ofctl','-O','OpenFlow13','dump-flows',switch],3)
 
 
 def count_active_flows(net):
-    """Sum non-table-miss flow entries across s1-s3 via ovs-ofctl.
-
-    Returns 0 (and warns) if ovs-ofctl is unavailable.
-    """
-    total = 0
-    for s in SWITCHES:
-        try:
-            out = net.get(s).cmd("ovs-ofctl -O OpenFlow13 dump-flows %s" % s)
-        except Exception:
-            continue
-        for line in out.splitlines():
-            if "priority=" in line and "priority=0" not in line:
-                total += 1
-    return total
+    return sum(1 for switch in SWITCHES for line in flow_dump(net,switch).splitlines()
+               if re.search(r'priority=(?!0(?:,|\s))\d+',line))
 
 
-def drop_rule_present(net, src_ip, dst_ip=SERVER_IP, priority=40):
-    """True if a DROP rule for src_ip -> dst_ip at `priority` is installed."""
-    needle_src = "nw_src=%s" % src_ip
-    needle_prio = "priority=%d" % priority
-    for s in SWITCHES:
-        try:
-            out = net.get(s).cmd("ovs-ofctl -O OpenFlow13 dump-flows %s" % s)
-        except Exception:
-            continue
-        for line in out.splitlines():
-            if needle_src in line and needle_prio in line and "actions=drop" in line:
-                return True
-    return False
-
-
-def file_line_count(path):
-    if not os.path.exists(path):
-        return 0
-    try:
-        with open(path) as f:
-            return sum(1 for _ in f)
-    except Exception:
-        return 0
-
-
-def tail_lines(path, start_line):
-    lines = []
-    if not os.path.exists(path):
-        return lines
-    try:
-        with open(path) as f:
-            for i, line in enumerate(f):
-                if i >= start_line:
-                    lines.append(line.rstrip("\n"))
-    except Exception:
-        pass
-    return lines
-
-
-def _start_server(net, port):
-    net.get("h7").cmd("pkill -f tcp_tools.py >/dev/null 2>&1; "
-                      "python3 %s server %d >/tmp/tcp_server.log 2>&1 &"
-                      % (TCP_TOOLS, port))
-    time.sleep(0.6)
-
-
-def _attack_log_tail(net, n=3):
-    out = net.get("h8").cmd("tail -n %d /tmp/attack.log 2>/dev/null" % n)
-    return out.strip()
-
-
-# --------------------------------------------------------------------------
-# attack -> detection -> mitigation measurement (with retry)
-# --------------------------------------------------------------------------
-def run_attack_and_measure(net, rate, duration, timeout_extra=20):
-    """Launch a controlled h8->h7 attack and return detection/mitigation
-    timing plus the peak active-flow count observed. Returns None on timeout.
-    """
-    _start_server(net, TCP_SERVER_PORT)
-    start_line = file_line_count(SECURITY_EVENTS_CSV)
-    t0 = time.time()
-
-    net.get("h8").cmd("python3 %s attack %s %d %d %d >/tmp/attack.log 2>&1 &"
-                      % (TCP_TOOLS, SERVER_IP, TCP_SERVER_PORT, rate, duration))
-
-    alert = None
-    peak_flows = 0
-    deadline = time.time() + duration + timeout_extra
-    while time.time() < deadline:
-        peak_flows = max(peak_flows, count_active_flows(net))
-        new_lines = tail_lines(SECURITY_EVENTS_CSV, start_line)
-        if new_lines:
-            alert = new_lines[0]
-            break
-        time.sleep(0.4)
-
-    net.get("h8").cmd("pkill -f tcp_tools.py >/dev/null 2>&1")
-    if alert is None:
-        print("    no alert detected; attack log tail: %r"
-              % _attack_log_tail(net), flush=True)
-        return None
-
-    parts = [p.strip() for p in alert.split(",")]
-    alert_epoch = float(parts[5])
-    mitigation_epoch = float(parts[6])
-    return {
-        "detection": alert_epoch - t0,
-        "mitigation": mitigation_epoch - alert_epoch,
-        "peak_flows": peak_flows,
-        "alert": alert,
-    }
-
-
-def run_attack_with_retry(net, rate, duration, retries=2):
-    for attempt in range(1, retries + 1):
-        res = run_attack_and_measure(net, rate, duration)
-        if res is not None:
-            return res
-        print("    (attempt %d/%d failed, retrying)" % (attempt, retries),
-              flush=True)
-    return None
+def drop_rule_present(net, src_ip, dst_ip=SERVER_IP, priority=P_IDS_DROP):
+    patterns = [r'(?:^|[ ,])nw_src='+re.escape(src_ip)+r'(?:,|\s)',
+                r'(?:^|[ ,])nw_dst='+re.escape(dst_ip)+r'(?:,|\s)',
+                r'priority='+str(priority)+r'(?:,|\s)',r'actions=drop\s*$']
+    return any(all(re.search(pattern,line) for pattern in patterns)
+               for switch in SWITCHES for line in flow_dump(net,switch).splitlines())
 
 
 def verify_mitigation(net):
-    blocked = not ping_ok(net, "h8", SERVER_IP)
-    legit = ping_ok(net, "h1", SERVER_IP)
-    drop_seen = drop_rule_present(net, "10.0.3.99")
-    return blocked, legit, drop_seen
+    sent,received,_ = ping_result(net,'h8',SERVER_IP)
+    return sent>0 and received==0, ping_ok(net,'h1',SERVER_IP), drop_rule_present(net,TEST_IP)
 
 
-# --------------------------------------------------------------------------
-# functional verification (once)
-# --------------------------------------------------------------------------
-def functional_verify(net, attack_rate=None, duration=5):
-    print("=" * 70)
-    print("FUNCTIONAL VERIFICATION (Tasks 1-4, once)")
-    print("=" * 70)
+def run_attack_and_measure(net, rate, duration, timeout_extra=8):
+    rate,duration = positive(rate),positive(duration)
+    _start_server(net,TCP_SERVER_PORT)
+    token = uuid.uuid4().hex
+    output_root = Path(RESULTS_CSV).parent
+    start_file = output_root/('attack-'+token+'.start.json')
+    log_path = output_root/('attack-'+token+'.log')
+    previous = len(read_csv(SECURITY_EVENTS_CSV))
+    with log_path.open('w') as log:
+        attack = net.get('h8').popen(['python3',TCP_TOOLS,'attack',SERVER_IP,str(TCP_SERVER_PORT),
+            str(rate),str(duration),'--start-file',str(start_file)],stdout=log,stderr=subprocess.STDOUT)
+    net._cw2_processes.append(attack)
+    deadline = time.monotonic()+duration+timeout_extra+BARRIER_TIMEOUT
+    peak = 0
+    while time.monotonic() < deadline:
+        peak = max(peak,count_active_flows(net))
+        if start_file.exists():
+            started = json.loads(start_file.read_text())
+            for row in read_csv(SECURITY_EVENTS_CSV)[previous:]:
+                if row.get('source_ip') != TEST_IP or float(row['alert_epoch']) < started['epoch']:
+                    continue
+                _require(row.get('status')=='MITIGATED','Mitigation failed: '+row.get('status','missing status'))
+                confirmed = set(row['confirmed_switches'].split())
+                _require(confirmed=={'1','2','3'},'Not all switches confirmed the blocking rules')
+                detection = float(row['alert_monotonic'])-started['monotonic']
+                mitigation = float(row['mitigation_response_s'])
+                _require(detection>=0 and mitigation>0,'Invalid monotonic security timing')
+                return {'detection':detection,'mitigation':mitigation,'peak_flows':peak,
+                        'alert':row,'process':attack,'log_path':str(log_path)}
+        if attack.poll() not in [None,0]:
+            raise RuntimeError('Traffic process failed:\n'+log_path.read_text())
+        time.sleep(.05)
+    stop_process(attack)
+    raise RuntimeError('No confirmed security alert before timeout:\n'+log_path.read_text())
 
-    # (1) topology + reachability
+
+def run_attack_with_retry(net, rate, duration, retries=1):
+    if retries != 1:
+        raise ValueError('Retry from a new, independently reset run; do not reuse a failed trial')
+    return run_attack_and_measure(net,rate,duration)
+
+
+def finish_attack(result):
     try:
-        loss = net.pingAll()
-        print("[1] reachability: pingall loss = %.1f%%" % (loss * 100),
-              flush=True)
-    except Exception as e:
-        print("[1] reachability: pingall error %s" % e, flush=True)
-
-    # (2) MAC learning + flow rule installation
-    net.get("h1").cmd("ping -c 2 %s >/dev/null 2>&1" % SERVER_IP)
-    time.sleep(0.5)
-    print("[2] active OpenFlow flows (MAC learning/forwarding): %d"
-          % count_active_flows(net), flush=True)
-
-    # (3) Layer-3 policy
-    h1_ok = ping_ok(net, "h1", SERVER_IP)
-    h6_ok = ping_ok(net, "h6", SERVER_IP)
-    print("[3] L3 policy: h1->h7 ok=%s, h6->h7 blocked=%s"
-          % (h1_ok, not h6_ok), flush=True)
-
-    # (4) monitoring (CSV is written by the separately-running monitoring app)
-    print("[4] monitoring: data accumulating in %s" % MONITORING_CSV, flush=True)
-
-    # (5)+(6) attack -> detect -> block -> legitimate -> restore
-    rate = attack_rate or DETECT_THRESHOLD * 4
-    res = run_attack_with_retry(net, rate=rate, duration=duration)
-    if res is None:
-        print("[5] FAIL: no security alert was generated", flush=True)
-        return
-    blocked, legit, drop_seen = verify_mitigation(net)
-    print("[5] attack detected in %.3fs, mitigated in %.3fs"
-          % (res["detection"], res["mitigation"]), flush=True)
-    print("    -> DROP rule visible in flow table: %s" % drop_seen, flush=True)
-    print("    -> h8 blocked during mitigation: %s" % blocked, flush=True)
-    print("    -> legitimate h1 still reaches h7: %s" % legit, flush=True)
-    print("    -> waiting %ds for mitigation timeout ..." % MITIGATION_TIMEOUT,
-          flush=True)
-    time.sleep(MITIGATION_TIMEOUT + 2)
-    restored = ping_ok(net, "h8", SERVER_IP)
-    print("[6] h8 restored after timeout: %s" % restored, flush=True)
-    print("=" * 70, flush=True)
+        code = result['process'].wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        stop_process(result['process'])
+        raise RuntimeError('Traffic process did not finish')
+    _require(code==0,'Traffic process failed:\n'+Path(result['log_path']).read_text())
 
 
-# --------------------------------------------------------------------------
-# performance evaluation (five independent runs)
-# --------------------------------------------------------------------------
-def _mean(vals):
-    vals = [v for v in vals if v is not None]
-    return round(sum(vals) / len(vals), 3) if vals else float("nan")
+def wait_monitoring(start_epoch, timeout=2*MONITOR_INTERVAL+3):
+    deadline = time.monotonic()+timeout
+    while time.monotonic() < deadline:
+        rows = read_csv(MONITORING_CSV)
+        grouped = {}
+        for row in rows:
+            if datetime.fromisoformat(row['timestamp']).timestamp() < start_epoch:
+                continue
+            key = (row['session_id'],row['sample_id'])
+            group = grouped.setdefault(key,{})
+            _require(row['dpid'] not in group,'Duplicate switch in a monitoring sample')
+            group[row['dpid']] = row
+        for group in grouped.values():
+            if set(group)=={'1','2','3'}:
+                for row in group.values():
+                    for field in ['active_flows','flow_packets','flow_bytes','avg_flow_duration_s',
+                                  'interval_rx_bytes','interval_tx_bytes','interval_s']:
+                        value = float(row[field])
+                        _require(math.isfinite(value) and value>=0,'Invalid monitoring value: '+field)
+                return group
+        time.sleep(.1)
+    raise RuntimeError('No fresh complete monitoring sample from all three switches')
 
 
-def run_evaluation(net, runs=5, attack_rate=None, duration=5):
-    rate = attack_rate or DETECT_THRESHOLD * 4
-    header = ["run", "avg_rtt_ms", "active_openflow_flows",
-              "intrusion_detection_s", "mitigation_response_s"]
+def functional_verify(net, attack_rate=None, duration=5):
+    print('FUNCTIONAL VERIFICATION (strict acceptance)',flush=True)
+    started = time.time()
+    for host,(ip,mac) in HOSTS.items():
+        _require(net.get(host).IP()==ip and net.get(host).MAC()==mac,'Host configuration mismatch: '+host)
+    for host in ['h1','h2','h3','h4','h5']:
+        _require(ping_ok(net,host,SERVER_IP),'Authorized host cannot reach h7: '+host)
+    sent,received,_ = ping_result(net,'h6',SERVER_IP)
+    _require(sent>0 and received==0,'Guest traffic was not completely blocked')
+    _require(ping_ok(net,'h6',HOSTS['h1'][0]),'Guest cannot reach an unprotected host')
+    print('[1-3] host configuration, learning, policies: PASS',flush=True)
+    _require(count_active_flows(net)>0,'No installed non-table-miss rules')
+    run_icmp(net,'h1',SERVER_IP,count=3)
+    run_normal_tcp(net,'h1',SERVER_IP,TCP_SERVER_PORT,1,rate=10)
+    wait_monitoring(started)
+    print('[4] ICMP, normal TCP and complete flow/port CSV sample: PASS',flush=True)
+    before = len(read_csv(SECURITY_EVENTS_CSV))
+    run_attack(net,'h8',SERVER_IP,TCP_SERVER_PORT,1,2*MONITOR_INTERVAL+1)
+    time.sleep(MONITOR_INTERVAL+.2)
+    _require(len(read_csv(SECURITY_EVENTS_CSV))==before,'Low-rate traffic triggered an alert')
+    result = run_attack_with_retry(net,attack_rate or DETECT_THRESHOLD*4,duration)
+    _require(all(verify_mitigation(net)),'Blocking rule, blocked h8 or legitimate communication check failed')
+    finish_attack(result)
+    print('[5] detection, confirmed DROP and legitimate communication: PASS',flush=True)
+    deadline = float(result['alert']['mitigation_epoch'])+MITIGATION_TIMEOUT+1
+    while time.time()<deadline:
+        time.sleep(min(1,deadline-time.time()))
+    _require(not drop_rule_present(net,TEST_IP),'Mitigation DROP did not expire')
+    _require(ping_ok(net,'h8',SERVER_IP),'h8 did not recover after mitigation timeout')
+    print('[6] timeout-based recovery: PASS',flush=True)
+    return True
+
+
+def _mean(values):
+    if not values or any(value is None or not math.isfinite(float(value)) for value in values):
+        raise ValueError('Every reported run must have finite valid measurements')
+    return statistics.mean(values)
+
+
+def _archive_csv(source, target, start_row):
+    rows = read_csv(source)[start_row:]
+    _require(bool(rows),'No evidence rows to archive: '+source)
+    with open(source,newline='') as stream:
+        header = next(csv.reader(stream))
+    with open(target,'w',newline='') as stream:
+        writer = csv.DictWriter(stream,fieldnames=header)
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def run_evaluation(runs=5, attack_rate=None, duration=5):
+    rate = positive(attack_rate or DETECT_THRESHOLD*4)
+    _require(runs>0,'Run count must be positive')
     rows = []
-    print("\nPERFORMANCE EVALUATION (%d independent runs)" % runs, flush=True)
-
-    for i in range(1, runs + 1):
-        print("\n--- run %d/%d ---" % (i, runs), flush=True)
-        rtt = ping_rtt(net, "h1", SERVER_IP, count=10)
-        res = run_attack_with_retry(net, rate=rate, duration=duration)
-        if res is None:
-            print("    run %d: FAILED (no alert) -> marked invalid" % i,
-                  flush=True)
-            rows.append([i, rtt if rtt is not None else float("nan"),
-                         count_active_flows(net), float("nan"), float("nan")])
-        else:
-            rows.append([i, rtt if rtt is not None else float("nan"),
-                         res["peak_flows"],
-                         round(res["detection"], 3),
-                         round(res["mitigation"], 3)])
-            print("    RTT=%s ms, active_flows=%d, detection=%.3fs, "
-                  "mitigation=%.3fs"
-                  % (rtt, res["peak_flows"], res["detection"],
-                     res["mitigation"]), flush=True)
-        # wait for the previous mitigation rule to expire before the next run
-        time.sleep(MITIGATION_TIMEOUT + 2)
-
-    avg = ["average",
-           _mean([r[1] for r in rows]),
-           _mean([r[2] for r in rows]),
-           _mean([r[3] for r in rows]),
-           _mean([r[4] for r in rows])]
-
-    with open(RESULTS_CSV, "w", newline="") as f:
-        w = csv.writer(f)
-        w.writerow(header)
-        w.writerows(rows)
-        w.writerow(avg)
-
-    print("\nRESULTS (see %s)" % RESULTS_CSV, flush=True)
-    print(" | ".join(header), flush=True)
-    for r in rows:
-        print(" | ".join(str(x) for x in r), flush=True)
-    print(" | ".join(str(x) for x in avg), flush=True)
+    batch = datetime.now().strftime('%Y%m%d-%H%M%S')+'-'+uuid.uuid4().hex[:6]
+    batch_dir = Path(RESULTS_CSV).parent/'runs'/batch
+    batch_dir.mkdir(parents=True)
+    print('INDEPENDENT PERFORMANCE RUNS: '+str(batch_dir),flush=True)
+    for number in range(1,runs+1):
+        directory = batch_dir/('run-%02d'%number)
+        directory.mkdir()
+        metadata = {'run':number,'run_id':batch+'/'+str(number),'status':'STARTED',
+                    'rate':rate,'duration':duration,'threshold':DETECT_THRESHOLD,
+                    'monitor_interval':MONITOR_INTERVAL,
+                    'source_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest()
+                        for p in Path(__file__).parent.glob('*.py')}}
+        net = None
+        try:
+            before_state = wait_controller_idle()
+            before_monitor = len(read_csv(MONITORING_CSV))
+            before_security = len(read_csv(SECURITY_EVENTS_CSV))
+            started = time.time()
+            net = build_net(CONTROLLER_IP,CONTROLLER_PORT)
+            state = controller_state()
+            _require(state['session_id']>before_state['session_id'],'Controller reused the previous topology session')
+            metadata['session_id'] = state['session_id']
+            _require(ping_ok(net,'h1',SERVER_IP),'Warm-up failed')
+            rtt = ping_rtt(net,'h1',SERVER_IP)
+            measured = run_attack_with_retry(net,rate,duration)
+            _require(all(verify_mitigation(net)),'Independent run failed mitigation acceptance')
+            finish_attack(measured)
+            wait_monitoring(started)
+            _archive_csv(MONITORING_CSV,directory/'monitoring.csv',before_monitor)
+            _archive_csv(SECURITY_EVENTS_CSV,directory/'security_events.csv',before_security)
+            from plotting import plot_monitoring
+            plot_monitoring(str(directory/'monitoring.csv'),str(directory/'active_flows.png'),str(directory/'traffic_volume.png'))
+            row = [number,rtt,measured['peak_flows'],measured['detection'],measured['mitigation']]
+            _require(all(math.isfinite(float(value)) and value>=0 for value in row),'Nonfinite performance value')
+            rows.append(row)
+            shutil_log = Path(measured['log_path']).read_text()
+            (directory/'attack.log').write_text(shutil_log)
+            metadata.update(status='PASS',metrics=dict(zip(RESULT_HEADER,row)))
+            print('RUN %d PASS RTT=%.6fms flows=%d detection=%.9fs mitigation=%.9fs'%tuple(row),flush=True)
+        except Exception as error:
+            metadata.update(status='FAIL',error=str(error))
+            raise
+        finally:
+            if net is not None:
+                net.stop()
+            try:
+                metadata['reset_state'] = wait_controller_idle()
+            except RuntimeError as error:
+                metadata.update(status='FAIL',reset_error=str(error))
+                write_json(directory/'metadata.json',metadata)
+                raise
+            write_json(directory/'metadata.json',metadata)
+    average = ['average']+[_mean([row[index] for row in rows]) for index in range(1,len(RESULT_HEADER))]
+    for target in [batch_dir/'results.csv',Path(RESULTS_CSV)]:
+        with target.open('w',newline='') as stream:
+            writer = csv.writer(stream)
+            writer.writerow(RESULT_HEADER)
+            writer.writerows(rows+[average])
+    print('RESULTS: '+str(batch_dir/'results.csv'),flush=True)
+    print('AVERAGE: '+repr(average),flush=True)
+    return rows,average
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Task 5 integration + evaluation")
-    ap.add_argument("--runs", type=int, default=5)
-    ap.add_argument("--rate", type=float, default=None,
-                    help="attack connections/sec (default: 4x threshold)")
-    ap.add_argument("--duration", type=int, default=5)
-    ap.add_argument("--functional-only", action="store_true")
-    ap.add_argument("--eval-only", action="store_true")
-    args = ap.parse_args()
-
-    if args.functional_only and args.eval_only:
-        ap.error("--functional-only and --eval-only are mutually exclusive")
-
-    setLogLevel("info")
-    net = build_net(CONTROLLER_IP, CONTROLLER_PORT)
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--runs',type=int,default=5)
+    parser.add_argument('--rate',type=positive)
+    parser.add_argument('--duration',type=positive,default=5)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--functional-only',action='store_true')
+    mode.add_argument('--eval-only',action='store_true')
+    args = parser.parse_args()
+    if args.runs<=0:
+        parser.error('--runs must be positive')
     try:
         if not args.eval_only:
-            functional_verify(net, attack_rate=args.rate,
-                              duration=args.duration)
+            wait_controller_idle()
+            net = build_net(CONTROLLER_IP,CONTROLLER_PORT)
+            try:
+                functional_verify(net,args.rate,args.duration)
+            finally:
+                net.stop()
+            wait_controller_idle()
         if not args.functional_only:
-            run_evaluation(net, runs=args.runs, attack_rate=args.rate,
-                           duration=args.duration)
-    finally:
-        net.stop()
+            run_evaluation(args.runs,args.rate,args.duration)
+    except (RuntimeError,ValueError,OSError) as error:
+        print('FAIL: '+str(error),file=sys.stderr,flush=True)
+        return 1
+    return 0
 
 
-if __name__ == "__main__":
-    main()
+if __name__=='__main__':
+    sys.exit(main())

@@ -1,78 +1,85 @@
 # CSI201 CW2 — NetGuardian
 
-CSI201 Coursework II: Python-based enterprise SDN management using Mininet,
-Open vSwitch, OpenFlow 1.3 and Ryu.
+Python 3、Mininet、Open vSwitch / OpenFlow 1.3 与 Ryu 实现的企业 SDN 管理平台。
 
-## 当前版本
+`v0.1.0` 是全量审核前的原始基线；`v0.2.0` 修复了审核中发现的检测归因、重复统计、测量时机、流量参数和失败判定问题。历史问题见 [v0.1.0 审核报告](REVIEW_NOTES_20261204.md)，修复与验证记录见 [修复说明](FIXES_20261204.md)。
 
-`v0.1.0` 保存全量复核与正式测试之前的初始代码基线。
-本次建仓未修改 `Codes/` 中的 Python 实现。`SHA256SUMS.txt` 记录这七个源码文件的校验值。
+## 实现
 
-本地 Ubuntu ARM 开发环境已完成基础验证：8 主机 pingall 56/56 成功，
-h1→h7 可通、h6→h7 阻断、h6→h1 可通，监控 CSV 与图表可生成。
-尚未完成全量代码复核、高流率安全实验、五轮独立性能评测和学校环境兼容验证。
+| 文件 | 作用 |
+|---|---|
+| `Codes/topology.py` | Fig. 1 拓扑、固定 IP/MAC、OF1.3、控制器/规则就绪等待与清理 |
+| `Codes/controller.py` | 按交换机 MAC 学习、h6→h7 策略、按源新建流检测、Barrier 确认及恢复 |
+| `Codes/monitoring.py` | 唯一统计轮询入口，按 xid/周期组装 flow/port multipart 回复，输出 CSV |
+| `Codes/traffic_generator.py` | 可配置源、目标、速率、时长、端口的 ICMP/TCP/新连接实验 |
+| `Codes/tcp_tools.py` | 标准库 TCP 服务、定速数据发送与定速新连接尝试 |
+| `Codes/experiment.py` | 严格集成验收、逐轮重建及状态重置、四项指标和独立证据 |
+| `Codes/config.py` | 地址、阈值、周期、超时和输出路径 |
+| `Codes/common.py` | 参数、子进程、CSV 及原子状态文件辅助函数 |
+| `Codes/sdn_events.py` | 两个 Ryu 应用共享的完整统计采样事件类型 |
+| `Codes/plotting.py` | 无需导入 Ryu 的 CSV 绘图入口 |
 
-## 目录
+`SHA256SUMS.txt` 记录全部 Python 实现文件。所需依赖是上述 SDN 运行环境及 matplotlib；辅助流量工具本身仅使用 Python 标准库。课程任务书、报告草稿、虚拟机磁盘、缓存及原始实验生成文件不纳入仓库。
 
-- `Codes/`：拓扑、控制器、监控、流量生成、TCP 工具、评测与公共配置。
-- `setup.sh`：本地自建 Ubuntu 的依赖安装脚本；不要在 macOS 或学校镜像上直接运行。
-- `vm/cw2.yaml`：本地 Lima Ubuntu 24.04 ARM 虚拟机配置。
-- `vm/requirements-lock.txt`、`vm/ryu-build.patch`：开发环境依赖版本及 Ryu 构建修改。
-- `vm/verify.py`：基础连通与访问策略环境检查。
-- [虚拟机配置指南](虚拟机配置指南.md)：当前本机环境、启动、同步与关闭方法。
-- [现有测试指南](测试指南.md)：待根据代码复核结果修订的测试步骤。
-- [代码原附说明](Codes/README.md)：模块与运行入口说明。
+## 运行
 
-课程任务书、报告草稿、虚拟机磁盘、缓存及实验生成文件不纳入仓库。
-本地指南中提及的原版备份和环境检查输出保留在本机，未上传。
-
-## 本地运行
-
-当前 Mac 已配置的实例名为 `cw2`。Mac 终端：
+当前 Mac 本地环境：
 
 ```bash
 limactl start cw2 --tty=false
 limactl shell cw2
-```
-
-在 Ubuntu 中，每个终端执行：
-
-```bash
 cd ~/Codes
 source ~/cw2-env/venv/bin/activate
 ```
 
-Task 1 使用基础学习交换机验证全连通：
+Task 1：Ubuntu 终端 A 启动基础控制器，终端 B 启动拓扑：
 
 ```bash
-# Ubuntu 终端 A
+# A
 ryu-manager --ofp-tcp-listen-port 6633 ryu.app.simple_switch_13
-
-# Ubuntu 终端 B
+# B
 sudo python3 topology.py
-# 等待交换机连接后，在 mininet> 中执行 nodes / net / dump / pingall
+# mininet> nodes / net / dump / pingall
 ```
 
-后续任务先退出原拓扑并停止原控制器，再启动：
+Task 2–5：退出旧拓扑、停止旧控制器后，在 A 启动两个项目应用：
 
 ```bash
-# Ubuntu 终端 A
 ryu-manager --ofp-tcp-listen-port 6633 controller.py monitoring.py
-
-# Ubuntu 终端 B
-sudo python3 topology.py
 ```
 
-同一时间只运行一个 Mininet 拓扑。`traffic_generator.py` 和 `experiment.py`
-会自行创建拓扑，运行它们之前必须退出 `topology.py`。
+B 中选择一个入口：
 
-## 复核前已知事项
+```bash
+sudo python3 topology.py
+# 或：独立流量实验（会自行创建/销毁拓扑）
+sudo python3 traffic_generator.py --mode tcp --src h1 --dst h7 --rate 20 --duration 5 --port 5001
+# 或：一次严格功能验证 + 五轮独立评测
+sudo python3 experiment.py --runs 5
+```
 
-- 普通 TCP 模式当前未使用 `--rate`；低新建流速率实验应采用受控的新建连接。
-- 监控与控制器的统计请求需要检查回复归属及重复计数，明确流量图统计口径。
-- 缓解时间目前记录控制器发送规则的时间差，尚未确认交换机实际生效时间。
-- 集成验证需补充明确失败判定，并修正 pingall 百分比显示。
-- 正式五轮评测需建立独立运行的重置流程，保留每轮原始证据。
+同一时间只运行一个拓扑入口。控制器需要同时加载 `controller.py monitoring.py`，避免监控缺失时安全检测静默失效。
 
-上述问题将在后续提交中处理；本版本用于保留修改前的可追溯基线。
-本地 ARM 环境用于开发，提交前仍需在课程提供的 Ubuntu 环境中验证。
+## 统计和测量口径
+
+- 检测：只统计向 h7 发起的 TCP SYN（无 ACK）的唯一五元组，按源分别计数；同一五元组经过多个交换机仍计一次。h7 应答及被策略拒绝的 h6 不作为攻击发起源计数。
+- 每个观察必须由该交换机完整 flow/port 采样中的对应转发条目或接收计数推进佐证；缺失/超时的统计窗口会记录异常，不冒充正常零流量。
+- 阈值：`MONITOR_INTERVAL=2` 秒，`DETECT_THRESHOLD=20` new flows/s；严格大于阈值才触发。真实周期使用单调时钟的实际时长。
+- 速率单位：ICMP packets/s；普通 TCP 为每秒 1024 字节的应用写入次数；异常流量为每秒新连接尝试数。TCP ACK、重传和内核分段不计为额外的应用发送请求。
+- 活跃流：各交换机的非 table-miss 表项数之和；不是去重后的端到端连接数。
+- 流量图：每周期物理交换机端口 RX 字节差分之和，表示交换机入站工作量；多跳链路可能重复统计同一端到端报文，不能当成唯一业务字节总量。
+- 缓解响应时间：从告警到全部受影响交换机 BarrierReply 的单调时钟间隔，并检查 ErrorMsg/超时；数据平面阻断和合法可达性另行实测。
+- 独立运行：每轮销毁旧拓扑，确认控制器所有交换机断开且五元组/冷却/待处理状态清空，再重建、预热和测量。每轮有独立 run_id、控制器 session、源码哈希和原始输出。
+
+## 验证和证据
+
+```bash
+# Mac：完整自动验收，可包含一次集成验证及五轮评测
+limactl shell cw2 python3 /mnt/cw2/vm/validate.py --performance-runs 5
+```
+
+详见 [自动验收说明](vm/VALIDATION.md)、[测试指南](测试指南.md)、[本机环境说明](虚拟机配置指南.md)。验收失败会返回非零状态，不以“执行完毕”代替“通过”。
+
+`experiment.py` 将每轮原始 CSV、图表、攻击输出和元数据保存在 `Codes/runs/<batch>/run-XX/`；批次汇总保存在该批目录和 `Codes/results.csv`（最近一次成功批次）。当前运行以日志打印的批次目录和退出码为准。中途失败的轮次保留 `FAIL` 元数据，不写出假装完整的五轮均值。
+
+本地 ARM 环境用于开发。学校 `CSI201-Default.ova` 尚未取得，提交前仍需在课程提供的 Ubuntu 中完成兼容验证。
