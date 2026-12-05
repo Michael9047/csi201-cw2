@@ -105,8 +105,8 @@ def with_controller(name, apps, callback):
 
 
 def client_output(text):
-    found = re.search(r'client sent (\d+) bytes in (\d+)s', text)
-    return {'bytes':int(found.group(1)), 'duration':int(found.group(2))} if found else None
+    found = re.search(r'^TRAFFIC_RESULT (.+)$', text, re.MULTILINE)
+    return json.loads(found.group(1)) if found else None
 
 
 def main():
@@ -137,7 +137,7 @@ def main():
     definitions = [
         ('icmp-destination', ['--mode','icmp','--src','h2','--dst','10.0.2.23','--count','5'], 25),
         ('tcp-rate1', ['--mode','tcp','--src','h1','--rate','1','--duration','3'], 25),
-        ('tcp-rate100', ['--mode','tcp','--src','h1','--rate','100','--duration','3'], 25),
+        ('tcp-rate100', ['--mode','tcp','--src','h1','--dst','h5','--rate','100','--duration','3'], 25),
         ('tcp-duration2-port5002', ['--mode','tcp','--src','h1','--port','5002','--duration','2'], 25),
         ('tcp-duration4-port5002', ['--mode','tcp','--src','h1','--port','5002','--duration','4'], 25),
         ('tcp-other-destination', ['--mode','tcp','--src','h1','--dst','10.0.2.23','--duration','2'], 25),
@@ -157,7 +157,7 @@ def main():
                 found = re.search(r'(\d+) packets transmitted, (\d+) received',text)
                 check(3,'ICMP selected source and destination work',code==0 and found and found.groups()==('5','5'),{'code':code,'log':str(directory/'cli.log')})
             elif name=='attack-fractional':
-                check(3,'fractional rate terminates within bounded experiment duration',code==0 and elapsed<12 and 'attack opened' in text,{'code':code,'elapsed_s':elapsed})
+                check(3,'fractional rate terminates within bounded experiment duration',code==0 and elapsed<12 and client_output(text) is not None,{'code':code,'elapsed_s':elapsed})
             else:
                 check(3,name+' successfully transmits',code==0 and client_output(text) is not None and 'Traceback' not in text,{'code':code,'client':client_output(text)})
         try:
@@ -167,7 +167,7 @@ def main():
     if 3 in selection.stages:
         lo = client_output(outputs.get('tcp-rate1',(None,None,''))[2])
         hi = client_output(outputs.get('tcp-rate100',(None,None,''))[2])
-        check(3,'TCP rate parameter changes actual transmitted byte count',bool(lo and hi) and hi['bytes']>5*lo['bytes'],{'rate1':lo,'rate100':hi})
+        check(3,'TCP requested rate changes actual short-connection attempts and bytes',bool(lo and hi) and hi['attempts']>5*lo['attempts'] and hi['bytes']>5*lo['bytes'],{'rate1':lo,'rate100':hi})
         two = client_output(outputs.get('tcp-duration2-port5002',(None,None,''))[2])
         four = client_output(outputs.get('tcp-duration4-port5002',(None,None,''))[2])
         check(3,'duration 2 to 4 seconds approximately doubles traffic on alternate port',bool(two and four) and 1.7<four['bytes']/max(two['bytes'],1)<2.3,{'two_seconds':two,'four_seconds':four})

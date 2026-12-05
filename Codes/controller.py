@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Task 2/4: learning, policy, stats-corroborated per-source SYN rate and mitigation."""
-from collections import Counter, deque
+from collections import deque
 import csv
 import os
 import time
@@ -10,7 +10,7 @@ from ryu.controller import ofp_event
 from ryu.controller.handler import CONFIG_DISPATCHER, MAIN_DISPATCHER, DEAD_DISPATCHER, set_ev_cls
 from ryu.ofproto import ofproto_v1_3
 from ryu.lib import hub
-from ryu.lib.packet import packet, ethernet, ether_types, ipv4, tcp, udp
+from ryu.lib.packet import packet, ethernet, ipv4, tcp, udp
 
 from common import ensure_csv, write_json
 from sdn_events import EventStatsSample
@@ -32,6 +32,9 @@ class NetGuardianController(app_manager.RyuApp):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         self.mac_to_port = {}
+        self.denied_pairs = {
+            (src_ip, SERVER_IP) for src_ip in DENIED_TO_SERVER
+        }
         self.datapaths = {}
         self.ready = set()
         self.seen_tcp_flows = {}
@@ -59,14 +62,46 @@ class NetGuardianController(app_manager.RyuApp):
             'pending_mitigations':len(self.pending_mitigations),
             'mitigations':list(self.mitigations)})
 
-    def add_flow(self, datapath, priority, match, actions, idle_timeout=0, hard_timeout=0):
+    def add_flow(
+        self,
+        datapath,
+        priority,
+        match,
+        actions,
+        idle_timeout=0,
+        hard_timeout=0
+    ):
+
+        ofproto = datapath.ofproto
         parser = datapath.ofproto_parser
-        instructions = [parser.OFPInstructionActions(datapath.ofproto.OFPIT_APPLY_ACTIONS, actions)] if actions else []
-        mod = parser.OFPFlowMod(datapath=datapath, priority=priority, match=match,
-            instructions=instructions, idle_timeout=idle_timeout, hard_timeout=hard_timeout)
+
+        # No actions = DROP
+        if len(actions) == 0:
+
+            instructions = []
+
+        else:
+
+            instructions = [
+                parser.OFPInstructionActions(
+                    ofproto.OFPIT_APPLY_ACTIONS,
+                    actions
+                )
+            ]
+
+        mod = parser.OFPFlowMod(
+            datapath=datapath,
+            priority=priority,
+            match=match,
+            instructions=instructions,
+            idle_timeout=idle_timeout,
+            hard_timeout=hard_timeout
+        )
+
         datapath.set_xid(mod)
         if datapath.send_msg(mod) is False:
             raise RuntimeError('Switch disconnected before FlowMod was queued')
+
         return mod
 
     def _barrier(self, dp, purpose, source=None):
@@ -75,41 +110,43 @@ class NetGuardianController(app_manager.RyuApp):
         self.barriers[(dp.id,request.xid)] = (purpose,source)
         dp.send_msg(request)
 
-    @staticmethod
-    def _build_match(parser, in_port, eth, ip_pkt, tp_pkt):
-        """Build a flow match specific enough that each new TCP connection
-        (a new five-tuple) is a distinct flow entry -> table miss -> Packet_In.
-        """
-        attrs = {"in_port": in_port, "eth_src": eth.src, "eth_dst": eth.dst}
-        if eth.ethertype == ether_types.ETH_TYPE_ARP:
-            attrs["eth_type"] = 0x0806
-        elif ip_pkt is not None:
-            attrs["eth_type"] = 0x0800
-            attrs["ipv4_src"] = ip_pkt.src
-            attrs["ipv4_dst"] = ip_pkt.dst
-            attrs["ip_proto"] = ip_pkt.proto
-            if isinstance(tp_pkt, tcp.tcp):
-                attrs["tcp_src"] = tp_pkt.src_port
-                attrs["tcp_dst"] = tp_pkt.dst_port
-            elif isinstance(tp_pkt, udp.udp):
-                attrs["udp_src"] = tp_pkt.src_port
-                attrs["udp_dst"] = tp_pkt.dst_port
-        else:
-            attrs["eth_type"] = eth.ethertype
-        return parser.OFPMatch(**attrs)
-
     @set_ev_cls(ofp_event.EventOFPSwitchFeatures, CONFIG_DISPATCHER)
     def _switch_features_handler(self, ev):
-        dp = ev.msg.datapath
+        datapath = ev.msg.datapath
+
+        ofproto = datapath.ofproto
+        parser = datapath.ofproto_parser
+
         if not self.datapaths:
             self.session_id += 1
-        self.datapaths[dp.id] = dp
-        self.mac_to_port[dp.id] = {}
-        self.add_flow(dp, P_TABLE_MISS, dp.ofproto_parser.OFPMatch(),
-            [dp.ofproto_parser.OFPActionOutput(dp.ofproto.OFPP_CONTROLLER,dp.ofproto.OFPCML_NO_BUFFER)])
-        self._barrier(dp, 'ready')
+        self.datapaths[datapath.id] = datapath
+        self.mac_to_port[datapath.id] = {}
+
+        # Table-miss rule
+        match = parser.OFPMatch()
+
+        actions = [
+            parser.OFPActionOutput(
+                ofproto.OFPP_CONTROLLER,
+                ofproto.OFPCML_NO_BUFFER
+            )
+        ]
+
+        self.add_flow(
+            datapath=datapath,
+            priority=P_TABLE_MISS,
+            match=match,
+            actions=actions
+        )
+
+        self.logger.info(
+            "Table-miss installed on switch %s",
+            datapath.id
+        )
+
+        self._barrier(datapath, 'ready')
         self._dump_state()
-        self.logger.info('switch %s connected (OpenFlow 1.3)',dp.id)
+        self.logger.info('switch %s connected (OpenFlow 1.3)',datapath.id)
 
     @set_ev_cls(ofp_event.EventOFPStateChange, DEAD_DISPATCHER)
     def _disconnected(self, ev):
@@ -137,34 +174,50 @@ class NetGuardianController(app_manager.RyuApp):
 
     @set_ev_cls(ofp_event.EventOFPPacketIn, MAIN_DISPATCHER)
     def _packet_in_handler(self, ev):
+
         msg = ev.msg
         datapath = msg.datapath
+
         ofproto = datapath.ofproto
         parser = datapath.ofproto_parser
+
+        dpid = datapath.id
         in_port = msg.match.get("in_port", ofproto.OFPP_ANY)
 
-        pkt = packet.Packet(msg.data)
-        eth = pkt.get_protocols(ethernet.ethernet)
-        if not eth:
-            return
-        eth = eth[0]
+        self.mac_to_port.setdefault(dpid, {})
 
-        # ignore LLDP to avoid loops
+        # Parse packet
+        pkt = packet.Packet(msg.data)
+
+        eth = pkt.get_protocol(
+            ethernet.ethernet
+        )
+
+        if eth is None:
+            return
+
+        # Ignore LLDP packets
         if eth.ethertype == _ETH_LLDP:
             return
 
-        dst, src = eth.dst, eth.src
-        dpid = datapath.id
-        self.mac_to_port.setdefault(dpid, {})
+        ip_pkt = pkt.get_protocol(
+            ipv4.ipv4
+        )
 
-        # (a) L2 learning: record source MAC -> ingress port
-        self.mac_to_port[dpid][src] = in_port
-        self.logger.info("learned %s -> port %d (dpid %d)", src, in_port, dpid)
+        tcp_pkt = pkt.get_protocol(
+            tcp.tcp
+        )
 
-        ip_pkt = pkt.get_protocol(ipv4.ipv4)
-        tcp_pkt = pkt.get_protocol(tcp.tcp)
         udp_pkt = pkt.get_protocol(udp.udp)
-        tp_pkt = tcp_pkt or udp_pkt
+
+        src_mac = eth.src
+        dst_mac = eth.dst
+
+        # -----------------------------------------------------
+        # Learn source MAC
+        # -----------------------------------------------------
+        self.mac_to_port[dpid][src_mac] = in_port
+        self.logger.info("learned %s -> port %d (dpid %d)", src_mac, in_port, dpid)
 
         # Count initiator SYNs only; never attribute h7 reply flows to a client.
         if (ip_pkt is not None and tcp_pkt is not None
@@ -173,44 +226,172 @@ class NetGuardianController(app_manager.RyuApp):
                 and tcp_pkt.bits & 2 and not tcp_pkt.bits & 16):
             self._observe_syn(ip_pkt, tcp_pkt, dpid)
 
-        # (c) Task 2: Layer-3 policy (Guest h6 -> h7 is denied)
-        if (ip_pkt is not None and ip_pkt.dst == SERVER_IP
-                and ip_pkt.src in DENIED_TO_SERVER):
-            match = parser.OFPMatch(eth_type=0x0800,
-                                    ipv4_src=ip_pkt.src, ipv4_dst=ip_pkt.dst)
-            self.add_flow(datapath, P_L3_DENY, match, [],
-                          idle_timeout=IDLE_TIMEOUT)
-            self.logger.info("POLICY DENY: %s -> %s dropped", ip_pkt.src,
-                             ip_pkt.dst)
-            return  # do not forward this packet
+        if ip_pkt is not None and (ip_pkt.src, ip_pkt.dst) in self.denied_pairs:
+            src_ip, dst_ip = ip_pkt.src, ip_pkt.dst
 
-        # (d) Layer-2 forwarding (per-flow for TCP so new flows are visible)
-        if dst in self.mac_to_port[dpid]:
-            out_port = self.mac_to_port[dpid][dst]
-            actions = [parser.OFPActionOutput(out_port)]
-            match = self._build_match(parser, in_port, eth, ip_pkt, tp_pkt)
-            self.add_flow(datapath, P_L2_FORWARD, match, actions,
-                          idle_timeout=IDLE_TIMEOUT)
+            match = parser.OFPMatch(
+                eth_type=0x0800,
+                ipv4_src=src_ip,
+                ipv4_dst=dst_ip
+            )
+
+            # Empty action list means DROP
+            actions = []
+
+            self.add_flow(
+                datapath=datapath,
+                priority=P_L3_DENY,
+                match=match,
+                actions=actions,
+                idle_timeout=IDLE_TIMEOUT
+            )
+
+            self.logger.info(
+                "POLICY DENY: %s -> %s dropped",
+                src_ip,
+                dst_ip
+            )
+
+            return
+
+        # -----------------------------------------------------
+        # Determine output port
+        # -----------------------------------------------------
+        if dst_mac in self.mac_to_port[dpid]:
+
+            out_port = self.mac_to_port[dpid][dst_mac]
+
         else:
-            out_port = ofproto.OFPP_FLOOD
-            actions = [parser.OFPActionOutput(out_port)]
 
+            out_port = ofproto.OFPP_FLOOD
+
+        actions = [
+            parser.OFPActionOutput(out_port)
+        ]
+
+        # =====================================================
+        # INSTALL FORWARDING RULE
+        # =====================================================
+        if out_port != ofproto.OFPP_FLOOD:
+
+            # -------------------------------------------------
+            # TCP traffic
+            # Match complete TCP five-tuple
+            # -------------------------------------------------
+            if ip_pkt and tcp_pkt:
+
+                match = parser.OFPMatch(
+                    in_port=in_port,
+                    eth_type=0x0800,
+                    ip_proto=6,
+                    eth_src=src_mac,
+                    eth_dst=dst_mac,
+                    ipv4_src=ip_pkt.src,
+                    ipv4_dst=ip_pkt.dst,
+                    tcp_src=tcp_pkt.src_port,
+                    tcp_dst=tcp_pkt.dst_port
+                )
+
+                self.add_flow(
+                    datapath=datapath,
+                    priority=P_L2_FORWARD,
+                    match=match,
+                    actions=actions,
+                    idle_timeout=IDLE_TIMEOUT
+                )
+
+                self.logger.info(
+                    "TCP FLOW INSTALLED: "
+                    "%s:%s -> %s:%s",
+                    ip_pkt.src,
+                    tcp_pkt.src_port,
+                    ip_pkt.dst,
+                    tcp_pkt.dst_port
+                )
+
+            # -------------------------------------------------
+            # Non-TCP IPv4 traffic (e.g., ICMP and UDP)
+            # Explicit protocol matching prevents TCP bypass
+            # -------------------------------------------------
+            elif ip_pkt and ip_pkt.proto != 6:
+
+                fields = {
+                    'in_port': in_port,
+                    'eth_src': src_mac,
+                    'eth_dst': dst_mac,
+                    'eth_type': 0x0800,
+                    'ipv4_src': ip_pkt.src,
+                    'ipv4_dst': ip_pkt.dst,
+                    'ip_proto': ip_pkt.proto
+                }
+                if udp_pkt is not None:
+                    fields['udp_src'] = udp_pkt.src_port
+                    fields['udp_dst'] = udp_pkt.dst_port
+                match = parser.OFPMatch(**fields)
+
+                self.add_flow(
+                    datapath=datapath,
+                    priority=P_L2_FORWARD,
+                    match=match,
+                    actions=actions,
+                    idle_timeout=IDLE_TIMEOUT
+                )
+
+            # -------------------------------------------------
+            # Non-IPv4 traffic (e.g., ARP)
+            # -------------------------------------------------
+            elif eth.ethertype != 0x0800:
+
+                match = parser.OFPMatch(
+                    in_port=in_port,
+                    eth_src=src_mac,
+                    eth_dst=dst_mac,
+                    eth_type=eth.ethertype
+                )
+
+                self.add_flow(
+                    datapath=datapath,
+                    priority=P_L2_FORWARD,
+                    match=match,
+                    actions=actions,
+                    idle_timeout=IDLE_TIMEOUT
+                )
+
+        # -----------------------------------------------------
+        # Forward current packet
+        # -----------------------------------------------------
         data = None
+
         if msg.buffer_id == ofproto.OFP_NO_BUFFER:
+
             data = msg.data
-        out = parser.OFPPacketOut(datapath=datapath, buffer_id=msg.buffer_id,
-                                  in_port=in_port, actions=actions, data=data)
+
+        out = parser.OFPPacketOut(
+            datapath=datapath,
+            buffer_id=msg.buffer_id,
+            in_port=in_port,
+            actions=actions,
+            data=data
+        )
+
         datapath.send_msg(out)
 
     def _observe_syn(self, ip_pkt, tcp_pkt, dpid):
-        five = (ip_pkt.src,ip_pkt.dst,tcp_pkt.src_port,tcp_pkt.dst_port,6)
-        existing = self.seen_tcp_flows.get(five)
+        flow_id = (
+            ip_pkt.src,
+            ip_pkt.dst,
+            tcp_pkt.src_port,
+            tcp_pkt.dst_port,
+            6
+        )
+        existing = self.seen_tcp_flows.get(flow_id)
         if existing is not None:
             existing['dpids'].add(dpid)
             return
-        observed = {'time':time.monotonic(),'five':five,'dpids':{dpid}}
-        self.seen_tcp_flows[five] = observed
+        observed = {'time':time.monotonic(), 'five':flow_id, 'dpids':{dpid}}
+        self.seen_tcp_flows[flow_id] = observed
         self.pending_syn.append(observed)
+        self.logger.info('NEW TCP FLOW: %s', flow_id)
 
     @set_ev_cls(EventStatsSample)
     def _stats_sample(self, ev):
@@ -219,7 +400,7 @@ class NetGuardianController(app_manager.RyuApp):
         if interval <= 0 or not sample['switches']:
             return
         self.active_flows = {dpid:data['active_flows'] for dpid,data in sample['switches'].items()}
-        counts = Counter()
+        observed_flows = {}
         while self.pending_syn and self.pending_syn[0]['time'] <= sample['cutoff']:
             observed = self.pending_syn.popleft()
             if observed['time'] < sample['window_start']:
@@ -232,16 +413,23 @@ class NetGuardianController(app_manager.RyuApp):
                  sample['switches'][dpid]['rx_packets_delta'] > 0)
                 for dpid in observed['dpids'])
             if confirmed:
-                counts[observed['five'][0]] += 1
+                source_ip = observed['five'][0]
+                observed_flows.setdefault(source_ip, set())
+                observed_flows[source_ip].add(observed['five'])
             else:
                 self.logger.warning('SYN lacks corroborating switch statistics: %s',observed['five'])
-        for source, count in counts.items():
-            rate = count/interval
-            self.logger.info('FLOW RATE source=%s new_flows=%s interval=%.6fs rate=%.6f threshold=%s sample=%s',
-                             source,count,interval,rate,DETECT_THRESHOLD,sample['sample_id'])
-            if (rate > DETECT_THRESHOLD and source not in self.pending_mitigations
-                    and time.monotonic() >= self.mitigations.get(source,0)):
-                self._trigger_alert(source,rate,sample['sample_id'])
+        elapsed = interval
+        for source_ip, flows in observed_flows.items():
+            number_new = len(flows)
+            flow_rate = number_new / elapsed
+            self.logger.info(
+                'Source=%s NewFlows=%s Rate=%.6f flows/s Threshold=%.2f sample=%s',
+                source_ip, number_new, flow_rate, DETECT_THRESHOLD, sample['sample_id']
+            )
+            if (flow_rate > DETECT_THRESHOLD
+                    and source_ip not in self.pending_mitigations
+                    and time.monotonic() >= self.mitigations.get(source_ip, 0)):
+                self._trigger_alert(source_ip, flow_rate, sample['sample_id'])
         now = time.monotonic()
         self.seen_tcp_flows = {five:observed for five,observed in self.seen_tcp_flows.items()
                               if now-observed['time'] <= _FLOW_SEEN_TTL}
@@ -255,22 +443,53 @@ class NetGuardianController(app_manager.RyuApp):
             'alert_epoch':time.time(),'alert_mono':now,'deadline':now+BARRIER_TIMEOUT,
             'waiting':set(self.datapaths),'confirmed':set()}
         self.pending_mitigations[src_ip] = pending
-        self.logger.warning('IDS ALERT timestamp=%.6f source=%s rate=%.6f > threshold=%s',
-                            pending['alert_epoch'],src_ip,rate,DETECT_THRESHOLD)
+        self.logger.warning(
+            'IDS ALERT: timestamp=%s source=%s rate=%.6f flows/s threshold=%.2f interval=%.2fs',
+            time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(pending['alert_epoch'])),
+            src_ip, rate, DETECT_THRESHOLD, MONITOR_INTERVAL
+        )
         try:
-            for dp in list(self.datapaths.values()):
-                match = dp.ofproto_parser.OFPMatch(eth_type=0x800,ipv4_src=src_ip,ipv4_dst=SERVER_IP)
-                mod = self.add_flow(dp,P_IDS_DROP,match,[],hard_timeout=MITIGATION_TIMEOUT)
-                self.flow_mods[(dp.id,mod.xid)] = src_ip
-                self._barrier(dp,'mitigation',src_ip)
+            self._mitigate(src_ip)
         except RuntimeError as error:
-            self._fail_mitigation(src_ip,str(error))
+            self._fail_mitigation(src_ip, str(error))
         self._dump_state()
+
+    def _mitigate(self, attacker_ip):
+        for datapath in list(self.datapaths.values()):
+            parser = datapath.ofproto_parser
+            match = parser.OFPMatch(
+                eth_type=0x0800,
+                ipv4_src=attacker_ip,
+                ipv4_dst=SERVER_IP
+            )
+            actions = []
+            mod = self.add_flow(
+                datapath=datapath,
+                priority=P_IDS_DROP,
+                match=match,
+                actions=actions,
+                hard_timeout=MITIGATION_TIMEOUT
+            )
+            self.flow_mods[(datapath.id, mod.xid)] = attacker_ip
+            barrier = parser.OFPBarrierRequest(datapath)
+            datapath.set_xid(barrier)
+            self.barriers[(datapath.id, barrier.xid)] = ('mitigation', attacker_ip)
+            if datapath.send_msg(barrier) is False:
+                raise RuntimeError('Switch disconnected before Barrier was queued')
+            self.logger.warning(
+                'MITIGATION REQUESTED: switch=%s source=%s priority=%s hard_timeout=%ss',
+                datapath.id, attacker_ip, P_IDS_DROP, MITIGATION_TIMEOUT
+            )
 
     @set_ev_cls(ofp_event.EventOFPBarrierReply, MAIN_DISPATCHER)
     def _barrier_reply(self, ev):
         msg = ev.msg
-        purpose, source = self.barriers.pop((msg.datapath.id,msg.xid),(None,None))
+        datapath = msg.datapath
+        key = (datapath.id, msg.xid)
+        request = self.barriers.pop(key, None)
+        if request is None:
+            return
+        purpose, source = request
         if purpose == 'ready':
             self.ready.add(msg.datapath.id)
             self._dump_state()
@@ -293,11 +512,13 @@ class NetGuardianController(app_manager.RyuApp):
     @set_ev_cls(ofp_event.EventOFPErrorMsg)
     def _error(self, ev):
         msg = ev.msg
-        source = self.flow_mods.get((msg.datapath.id,msg.xid))
-        self.logger.error('OpenFlow error dp=%s xid=%s type=%s code=%s',
-                          msg.datapath.id,msg.xid,msg.type,msg.code)
-        if source in self.pending_mitigations:
-            self._fail_mitigation(source,'switch rejected FlowMod')
+        self.logger.error(
+            'OPENFLOW ERROR: switch=%s type=%s code=%s xid=%s',
+            msg.datapath.id, msg.type, msg.code, msg.xid
+        )
+        for key, source in list(self.flow_mods.items()):
+            if key[0] == msg.datapath.id and key[1] == msg.xid:
+                self._fail_mitigation(source, 'switch rejected FlowMod')
 
     def _write_security(self, pending, status, confirmed_epoch='', response=''):
         # Epochs support inter-process correlation; response uses a monotonic clock.

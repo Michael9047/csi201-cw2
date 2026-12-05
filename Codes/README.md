@@ -13,7 +13,7 @@ ryu-manager --ofp-tcp-listen-port 6633 controller.py monitoring.py
 # Terminal B: select ONE topology owner
 sudo python3 topology.py
 sudo python3 traffic_generator.py --mode icmp --src h1 --dst h7 --rate 5 --duration 3
-sudo python3 traffic_generator.py --mode tcp --src h1 --dst h7 --rate 20 --duration 5 --port 5001
+sudo python3 traffic_generator.py --mode tcp --src h1 --dst h7 --rate 5 --duration 5 --port 5001
 sudo python3 traffic_generator.py --mode attack --src h8 --dst h7 --rate 50 --duration 6
 sudo python3 experiment.py --functional-only
 sudo python3 experiment.py --eval-only --runs 5
@@ -23,11 +23,16 @@ The lines under Terminal B are alternatives or sequential experiments, not concu
 commands. Task 1 all-host reachability uses `ryu.app.simple_switch_13` instead of
 the policy controller, because h6→h7 is intentionally denied by the project.
 
-`--rate` means ICMP packets/s, TCP 1024-byte application writes/s, or distinct TCP
-connection attempts/s. Positive fractional values are supported. `--dst` accepts a
+`--rate` means ICMP packets/s or TCP connection attempts/s in both normal and
+high-rate modes. Each TCP attempt connects, sends `Network traffic\n`, and closes.
+Normal TCP defaults to 5 attempts/s; attack mode defaults to 80 attempts/s.
+`TRAFFIC_RESULT` records attempts, successes, payload bytes and actual attempts/s. Positive fractional values are supported. `--dst` accepts a
 known host name or its assigned IP; the TCP listener is placed on that selected host.
 
-Monitoring outputs `monitoring.csv`, `active_flows.png` and `traffic_volume.png`:
+Monitoring outputs the complete per-switch `monitoring.csv`, a separate per-port
+`port_monitoring.csv`, and `active_flows.png` / `traffic_volume.png`. Port rates use
+RX+TX counter differences; the required volume graph uses RX bytes per interval,
+not bps. Graphs show each switch against elapsed seconds and separate sessions:
 
 ```bash
 python3 monitoring.py --plot monitoring.csv
@@ -50,3 +55,19 @@ Priority/timeout definitions:
 Mitigation uses a hard timeout so it lasts through idle periods; it is distinct
 from ordinary learned/policy rules. Each performance run reconstructs the topology,
 checks that controller state reset, and stores independent evidence in `runs/`.
+
+Classroom-style host execution in an already running Mininet CLI:
+
+```bash
+# The topology directory must be accessible inside the host namespace.
+h7 python3 tcp_tools.py server 5001 > /tmp/cw2-manual-server.log 2>&1 &
+h1 python3 traffic_generator.py --in-host --type tcp --dst h7 --rate 5 --duration 5
+h8 python3 traffic_generator.py --in-host --type tcp --dst h7 --rate 50 --duration 6
+h1 python3 traffic_generator.py --in-host --type icmp --dst h7 --rate 5 --duration 3
+```
+
+`--in-host` never creates a topology or starts a listener. The existing standalone
+`--mode` entry still creates and cleans up one network and starts the chosen TCP
+listener. `tcp_tools.py client/attack` are compatibility wrappers around the same
+TCP worker, with no second traffic-generation loop. Stop a manually started server
+before reusing its port. Source mapping is documented in `../CLASSROOM_CODE_SOURCES.md`.

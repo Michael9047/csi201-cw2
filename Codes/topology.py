@@ -13,9 +13,8 @@ import time
 
 from common import stop_process
 
-from mininet.topo import Topo
 from mininet.net import Mininet
-from mininet.node import RemoteController, OVSSwitch
+from mininet.node import Host, RemoteController, OVSKernelSwitch
 from mininet.cli import CLI
 from mininet.log import setLogLevel, info
 
@@ -37,13 +36,6 @@ SWITCH_LINKS = [("s1", "s2"), ("s2", "s3")]
 SWITCHES = ["s1", "s2", "s3"]
 
 
-class OF13Switch(OVSSwitch):
-    """OVS switch pinned to OpenFlow 1.3 (class-level, applied at startup)."""
-    def __init__(self, name, **params):
-        params['protocols'] = OF13
-        super().__init__(name, **params)
-
-
 class EnterpriseNet(Mininet):
     def stop(self):
         for process in getattr(self, '_cw2_processes', []):
@@ -52,27 +44,34 @@ class EnterpriseNet(Mininet):
         super().stop()
 
 
-class EnterpriseTopo(Topo):
-    def build(self):
-        for s in SWITCHES:
-            self.addSwitch(s)
-        for h, s in HOST_TO_SWITCH.items():
-            ip, mac = HOSTS[h]
-            self.addHost(h, ip="%s/%d" % (ip, NET_PREFIX), mac=mac)
-            self.addLink(h, s)
-        for a, b in SWITCH_LINKS:
-            self.addLink(a, b)
-
-
 def build_net(ip=CONTROLLER_IP, port=CONTROLLER_PORT):
     """Start Mininet with the enterprise topology and return the live net."""
     setLogLevel("info")
-    topo = EnterpriseTopo()
-    net = EnterpriseNet(topo=topo,
-                        controller=lambda name: RemoteController(name, ip=ip, port=port),
-                        switch=OF13Switch, autoSetMacs=False)
+    net = EnterpriseNet(
+        topo=None,
+        build=False,
+        controller=None,
+        autoSetMacs=False
+    )
     try:
-        net.start()
+        c0 = net.addController(
+            'c0', controller=RemoteController, ip=ip, port=port
+        )
+        for name, (host_ip, mac) in HOSTS.items():
+            net.addHost(name, cls=Host, ip='%s/%d' % (host_ip, NET_PREFIX), mac=mac)
+        for name in SWITCHES:
+            net.addSwitch(
+                name, cls=OVSKernelSwitch, protocols=OF13, failMode='secure'
+            )
+        for host, switch in HOST_TO_SWITCH.items():
+            net.addLink(net.get(host), net.get(switch))
+        for first, second in SWITCH_LINKS:
+            net.addLink(net.get(first), net.get(second))
+
+        net.build()
+        c0.start()
+        for switch in net.switches:
+            switch.start([c0])
         deadline = time.monotonic()+20
         while time.monotonic() < deadline:
             ready = True
@@ -94,8 +93,6 @@ def build_net(ip=CONTROLLER_IP, port=CONTROLLER_PORT):
     except Exception:
         net.stop()
         raise
-
-
 
 def main():
     ap = argparse.ArgumentParser(description="Task 1 - enterprise SDN topology")

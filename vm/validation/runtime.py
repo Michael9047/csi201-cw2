@@ -149,8 +149,9 @@ try:
                 legitimate.wait(timeout=3)
             legit_log.close()
             text = (out/'legitimate-tcp.log').read_text()
-            sent = re.search(r'client sent (\d+) bytes', text)
-            record('concurrent legitimate TCP sends data without traceback', bool(sent) and int(sent.group(1)) > 0 and 'Traceback' not in text, text)
+            sent = re.search(r'^TRAFFIC_RESULT (.+)$', text, re.MULTILINE)
+            payload = json.loads(sent.group(1)) if sent else {}
+            record('concurrent legitimate TCP sends data without traceback', legitimate.returncode == 0 and payload.get('bytes',0) > 0 and payload.get('successes',0) == payload.get('attempts') and 'Traceback' not in text, text)
 finally:
     net.stop()
     (out/'results.json').write_text(json.dumps(checks, ensure_ascii=False, indent=2))

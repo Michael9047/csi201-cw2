@@ -32,3 +32,16 @@ limactl shell cw2 python3 /mnt/cw2/vm/validate.py --stages 5 --modes topology mo
 受控检查覆盖 SYN 方向/去重、两秒 40/41 条的阈值边界、统计必需性、xid/multipart、端口差分、所有交换机确认、ErrorMsg、Barrier 超时、状态重置和失败子进程。
 
 所有测试命令在独立进程组中运行；超时会清理该进程组（包括 sudo 启动的子进程），并清理测试拓扑。不要把早期审核脚本的固定输出路径用作日常重复验收入口。
+
+
+## 课堂代码重构后的流量定义
+
+普通 TCP 与高速 TCP 现在共用课堂短连接流程：新建 socket、连接、发送短消息、关闭。
+`--rate` 为 attempts/s，普通默认 5，高速默认 80；ICMP 仍为 packets/s。
+程序用 `TRAFFIC_RESULT` JSON 输出尝试数、成功数、发送字节数、实际时长和实际尝试率。
+不得用旧的 `client sent N bytes` 正则或 writes/s 解释新版本结果。
+
+已运行拓扑中的主机内程序使用 `--in-host --type tcp/icmp`，监听由用户或集成层先启动。
+主监测 CSV 字段保持兼容，端口明细另存 `port_monitoring.csv`。
+绘图使用真实相对秒数，按交换机和网络会话分开；流量体积是 RX bytes/interval。
+最终五轮结果必须来自重构后的同一源码快照，旧版性能表不能直接当作新版数据。

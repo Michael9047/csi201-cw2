@@ -12,14 +12,16 @@ Python 3、Mininet、Open vSwitch / OpenFlow 1.3 与 Ryu 实现的企业 SDN 管
 | `Codes/controller.py` | 按交换机 MAC 学习、h6→h7 策略、按源新建流检测、Barrier 确认及恢复 |
 | `Codes/monitoring.py` | 唯一统计轮询入口，按 xid/周期组装 flow/port multipart 回复，输出 CSV |
 | `Codes/traffic_generator.py` | 可配置源、目标、速率、时长、端口的 ICMP/TCP/新连接实验 |
-| `Codes/tcp_tools.py` | 标准库 TCP 服务、定速数据发送与定速新连接尝试 |
+| `Codes/tcp_tools.py` | 标准库 TCP 服务、同一短连接工作函数的兼容入口 |
 | `Codes/experiment.py` | 严格集成验收、逐轮重建及状态重置、四项指标和独立证据 |
 | `Codes/config.py` | 地址、阈值、周期、超时和输出路径 |
 | `Codes/common.py` | 参数、子进程、CSV 及原子状态文件辅助函数 |
 | `Codes/sdn_events.py` | 两个 Ryu 应用共享的完整统计采样事件类型 |
 | `Codes/plotting.py` | 无需导入 Ryu 的 CSV 绘图入口 |
 
-`SHA256SUMS.txt` 记录全部 Python 实现文件。所需依赖是上述 SDN 运行环境及 matplotlib；辅助流量工具本身仅使用 Python 标准库。课程任务书、报告草稿、虚拟机磁盘、缓存及原始实验生成文件不纳入仓库。
+当前工作区按课堂代码重构，来源与扩展边界见 [课堂代码来源](CLASSROOM_CODE_SOURCES.md)。v0.2.0 结果仅对应旧版本，本次验收 103/103 通过，五轮数据另行归档，见 [重构与验收记录](REFACTOR_20261205.md)。
+
+`SHA256SUMS.txt` 记录全部 Python 实现文件。所需依赖是上述 SDN 运行环境及 matplotlib；辅助流量工具本身仅使用 Python 标准库。`paper/` 包含可编译的 LaTeX 评审初稿、必要图表和数据，尚未完成提交排版。课程任务书、课堂原始参考文件、本地对比试样、虚拟机磁盘、缓存及原始实验日志不纳入仓库。
 
 ## 运行
 
@@ -53,7 +55,7 @@ B 中选择一个入口：
 ```bash
 sudo python3 topology.py
 # 或：独立流量实验（会自行创建/销毁拓扑）
-sudo python3 traffic_generator.py --mode tcp --src h1 --dst h7 --rate 20 --duration 5 --port 5001
+sudo python3 traffic_generator.py --mode tcp --src h1 --dst h7 --rate 5 --duration 5 --port 5001
 # 或：一次严格功能验证 + 五轮独立评测
 sudo python3 experiment.py --runs 5
 ```
@@ -65,7 +67,8 @@ sudo python3 experiment.py --runs 5
 - 检测：只统计向 h7 发起的 TCP SYN（无 ACK）的唯一五元组，按源分别计数；同一五元组经过多个交换机仍计一次。h7 应答及被策略拒绝的 h6 不作为攻击发起源计数。
 - 每个观察必须由该交换机完整 flow/port 采样中的对应转发条目或接收计数推进佐证；缺失/超时的统计窗口会记录异常，不冒充正常零流量。
 - 阈值：`MONITOR_INTERVAL=2` 秒，`DETECT_THRESHOLD=20` new flows/s；严格大于阈值才触发。真实周期使用单调时钟的实际时长。
-- 速率单位：ICMP packets/s；普通 TCP 为每秒 1024 字节的应用写入次数；异常流量为每秒新连接尝试数。TCP ACK、重传和内核分段不计为额外的应用发送请求。
+- 速率单位：ICMP packets/s；普通和高速 TCP 均为每秒短连接尝试数，每次连接发送 `Network traffic\n` 后关闭；普通默认 5 attempts/s，高速默认 80 attempts/s。`TRAFFIC_RESULT` 区分尝试、成功、发送字节与实际速率；ACK、重传不算额外新连接。
+- 主监测 CSV 每交换机每完整采样一行；另有 `port_monitoring.csv` 保存每物理端口计数、RX+TX 包速率及吞吐。两个文件均带样本和会话编号。
 - 活跃流：各交换机的非 table-miss 表项数之和；不是去重后的端到端连接数。
 - 流量图：每周期物理交换机端口 RX 字节差分之和，表示交换机入站工作量；多跳链路可能重复统计同一端到端报文，不能当成唯一业务字节总量。
 - 缓解响应时间：从告警到全部受影响交换机 BarrierReply 的单调时钟间隔，并检查 ErrorMsg/超时；数据平面阻断和合法可达性另行实测。

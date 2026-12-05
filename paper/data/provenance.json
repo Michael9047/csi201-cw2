@@ -1,0 +1,43 @@
+[
+  {
+    "source": "vm/evidence/classroom-refactor-20261205/final/stage6-integration/Codes/results.csv",
+    "copy": "data/results.csv",
+    "sha256": "06b12aa72c849d868d964183cc7184bbdea0e3ff23d518d6291d3c2d984c3117"
+  },
+  {
+    "source": "vm/evidence/classroom-refactor-20261205/final/stage3-tcp-duration4-port5002/Codes/monitoring.csv",
+    "copy": "data/normal_monitoring.csv",
+    "sha256": "6614ab17e6ebbc00787ea3711f146167c0d4b1e6ed771852d09186880254ae32"
+  },
+  {
+    "source": "vm/evidence/classroom-refactor-20261205/final/stage3-tcp-duration4-port5002/Codes/security_events.csv",
+    "copy": "data/normal_security.csv",
+    "sha256": "21e379b952d6a342065d2d4fdae50a8855e3266268e28da1208824d6482e7ca4"
+  },
+  {
+    "source": "vm/evidence/classroom-refactor-20261205/final/stage5-high/Codes/monitoring.csv",
+    "copy": "data/high_monitoring.csv",
+    "sha256": "ff26d7d7ee292c0d742812e00a362c4ddac2652bf478edf5837980e1d0e3a6ce"
+  },
+  {
+    "source": "vm/evidence/classroom-refactor-20261205/final/stage5-high/Codes/security_events.csv",
+    "copy": "data/high_security.csv",
+    "sha256": "525faf1c3898d9fe9f0172c75534a5362a518acab4da04891f6d58eb0007dfbf"
+  },
+  {
+    "source_sha256": {
+      "common.py": "368dda72c5f1b040dbc221af76e0c053d4d0dc737b135a36824c8d3e3bfa16cc",
+      "config.py": "b1c7fe9d90e2e46089ad7c4953a3aa3b5e7b4bbe522a9b2eb74afa5fa0516a06",
+      "controller.py": "e76aae28bc5598963e2d5e3a39c0f04b4f016c5deae8b17492bf935bdc40a5c1",
+      "experiment.py": "f7c09fdba20a1e148105f93bdb51a866d7eccfd824ade8f470c1a8210459aeea",
+      "monitoring.py": "2eb983915ff6c094e5b50a8b14c1e50a8b0a7b39707c6ea873b2322162bc7c2e",
+      "plotting.py": "d40d816a9b9febe54e616094bed617574c1171a22537e1a994d5da1c5e76cae2",
+      "sdn_events.py": "6162a10ff1212930da862ca2d0ae6cea8965ef411d1d7190a244f18d0729b842",
+      "tcp_tools.py": "cf40728a7a7539f48b0c71d43c72180096ceb797f9402bc9c65c9fbd146739eb",
+      "topology.py": "363bb8e28062aa361890d9b5a988b32d16cb6868c263354f0480393970c163d1",
+      "traffic_generator.py": "57ee15d4629dfb028012cac315e0d6a5c31c34046a35f60de363073347c63db1"
+    },
+    "checks_passed": 103,
+    "evidence_directory": "vm/evidence/classroom-refactor-20261205/final"
+  }
+]

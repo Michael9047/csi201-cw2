@@ -25,7 +25,7 @@ from config import (HOSTS, SERVER_IP, TEST_IP, CONTROLLER_IP, CONTROLLER_PORT,
                     MITIGATION_TIMEOUT, BARRIER_TIMEOUT, CONTROLLER_STATE_JSON,
                     SECURITY_EVENTS_CSV, MONITORING_CSV, RESULTS_CSV, P_IDS_DROP)
 from topology import build_net
-from traffic_generator import TCP_TOOLS, _start_server, run_icmp, run_normal_tcp, run_attack
+from traffic_generator import TCP_TOOLS, TCP_PAYLOAD, _start_server, run_icmp, run_normal_tcp, run_attack
 
 SWITCHES = ['s1','s2','s3']
 RESULT_HEADER = ['run','avg_rtt_ms','active_openflow_flows','intrusion_detection_s','mitigation_response_s']
@@ -253,6 +253,8 @@ def run_evaluation(runs=5, attack_rate=None, duration=5):
         metadata = {'run':number,'run_id':batch+'/'+str(number),'status':'STARTED',
                     'rate':rate,'duration':duration,'threshold':DETECT_THRESHOLD,
                     'monitor_interval':MONITOR_INTERVAL,
+                    'traffic_model':'short TCP connections with one payload per attempt',
+                    'rate_unit':'connection attempts/s','payload_bytes':len(TCP_PAYLOAD),
                     'source_sha256':{p.name:hashlib.sha256(p.read_bytes()).hexdigest()
                         for p in Path(__file__).parent.glob('*.py')}}
         net = None

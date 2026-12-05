@@ -1,14 +1,12 @@
 #!/usr/bin/env python3
-"""TCP server, paced payload client and paced distinct-connection generator."""
+"""TCP listener and compatible entry points for the shared short-connection worker."""
 import argparse
-import json
-from pathlib import Path
 import socket
 import sys
 import threading
-import time
 
 from common import positive, port_number
+from config import DEFAULT_TCP_RATE
 
 
 def _handle(conn):
@@ -31,58 +29,14 @@ def server(port):
             threading.Thread(target=_handle, args=(conn,), daemon=True).start()
 
 
-def _wait(next_send, deadline):
-    delay = min(next_send, deadline)-time.monotonic()
-    if delay > 0:
-        time.sleep(delay)
-
-
-def client(host, port, duration, rate=10.0):
-    """Send one 1024-byte application write per tick; rate is writes/second."""
-    duration, rate = positive(duration), positive(rate)
-    with socket.create_connection((host, port), timeout=min(5, duration)) as sock:
-        sock.settimeout(min(2, duration))
-        start = time.monotonic()
-        deadline, next_send = start+duration, start
-        sent = 0
-        while time.monotonic() < deadline:
-            sock.sendall(b'x'*1024)
-            sent += 1024
-            next_send = max(next_send+1.0/rate, time.monotonic())
-            _wait(next_send, deadline)
-    print('tcp_tools: client sent %d bytes in %gs (rate=%g writes/s)' %
-          (sent, duration, rate), flush=True)
-    return sent
+def client(host, port, duration, rate=DEFAULT_TCP_RATE):
+    from traffic_generator import tcp_traffic
+    return tcp_traffic(host, port, rate, duration)
 
 
 def attack(host, port, rate, duration, start_file=None):
-    """One fresh source socket per attempt; no catch-up bursts after a timeout."""
-    duration, rate = positive(duration), positive(rate)
-    start = time.monotonic()
-    if start_file:
-        path = Path(start_file)
-        temp = path.with_suffix('.tmp')
-        temp.write_text(json.dumps({'epoch':time.time(), 'monotonic':start}))
-        temp.replace(path)
-    deadline, next_send = start+duration, start
-    attempts = successes = 0
-    while time.monotonic() < deadline:
-        attempts += 1
-        try:
-            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
-                sock.settimeout(max(.001, min(.25, deadline-time.monotonic())))
-                sock.connect((host, port))
-                successes += 1
-        except OSError:
-            pass  # A mitigated connection is an expected failed attempt.
-        next_send = max(next_send+1.0/rate, time.monotonic())
-        _wait(next_send, deadline)
-    print('tcp_tools: attack opened %d connections in %gs '
-          '(attempts=%d, successful=%.2f conn/s, requested=%g attempts/s)' %
-          (successes, duration, attempts, successes/duration, rate), flush=True)
-    if successes == 0:
-        raise RuntimeError('No TCP connection succeeded; verify destination and listener')
-    return successes
+    from traffic_generator import tcp_traffic
+    return tcp_traffic(host, port, rate, duration, start_file)
 
 
 def main():
@@ -98,7 +52,7 @@ def main():
             command.add_argument('rate', type=positive)
         command.add_argument('duration', type=positive)
         if mode == 'client':
-            command.add_argument('--rate', type=positive, default=10.0)
+            command.add_argument('--rate', type=positive, default=DEFAULT_TCP_RATE)
         else:
             command.add_argument('--start-file')
     args = parser.parse_args()

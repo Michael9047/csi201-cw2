@@ -9,6 +9,7 @@ import io
 import json
 import logging
 import math
+import socket
 from pathlib import Path
 import subprocess
 import sys
@@ -74,6 +75,7 @@ def controller(dpids=(3,)):
     c.logger = logging.getLogger('controlled')
     c.datapaths = {dpid:DP(dpid) for dpid in dpids}
     c.mac_to_port = {}
+    c.denied_pairs = {(ip, ctrl.SERVER_IP) for ip in ctrl.DENIED_TO_SERVER}
     c.ready = set(dpids)
     c.seen_tcp_flows = {}
     c.pending_syn = ctrl.deque()
@@ -156,12 +158,16 @@ m.datapaths = {3:dp}
 m.pending = {}
 m.cycle = None
 m.previous = {}
+m.previous_port_stats = {}
+m.start_time = time.monotonic()-2
 m.sample_id = 0
 m.session_id = 1
 m.last_poll = time.monotonic()-2
 captured = []
 m.send_event_to_observers = lambda ev: captured.append(ev.sample)
 mon.MONITORING_CSV = str(root/'monitoring.csv')
+mon.PORT_MONITORING_CSV = str(root/'port_monitoring.csv')
+common.ensure_csv(mon.PORT_MONITORING_CSV, mon.PORT_HEADER)
 common.ensure_csv(mon.MONITORING_CSV,mon.CSV_HEADER)
 stat = NS(priority=10,packet_count=3,byte_count=252,duration_sec=1,duration_nsec=0,
           match={'eth_type':0x800,'ip_proto':6,'ipv4_src':'10.0.3.99','ipv4_dst':'10.0.3.40','tcp_src':40000,'tcp_dst':5001})
@@ -266,6 +272,31 @@ record('plots preserve distinct samples after controller restart',len(timestamps
 with csv_path.open('a',newline='') as stream:
     csv.DictWriter(stream,fieldnames=header).writerow(fixture[-1])
 record('plots reject duplicate switch rows within the same sample',raises(lambda:_group_by_timestamp(str(csv_path)),ValueError))
+
+# Exercise the actual CLI parser and loopback server before network scenarios.
+for script in ['tcp_tools.py','traffic_generator.py']:
+    probe = subprocess.run([sys.executable,str(source/script),'--help'],capture_output=True,text=True,timeout=5)
+    record(script+' CLI starts without missing imports',probe.returncode==0,probe.stderr)
+with socket.socket() as reserve:
+    reserve.bind(('127.0.0.1',0))
+    port_number = reserve.getsockname()[1]
+with (root/'listener.log').open('w') as log:
+    listener = subprocess.Popen([sys.executable,'-u',str(source/'tcp_tools.py'),'server',str(port_number)],stdout=log,stderr=subprocess.STDOUT)
+    try:
+        deadline = time.monotonic()+3
+        while 'server listening' not in (root/'listener.log').read_text():
+            if listener.poll() is not None or time.monotonic()>deadline:
+                raise RuntimeError('Loopback listener did not start')
+            time.sleep(.02)
+        client = subprocess.run([sys.executable,str(source/'tcp_tools.py'),'client','127.0.0.1',str(port_number),'.3','--rate','10'],capture_output=True,text=True,timeout=3)
+        stats = [json.loads(line.split(' ',1)[1]) for line in client.stdout.splitlines() if line.startswith('TRAFFIC_RESULT ')]
+        record('normal TCP sends one short payload per successful connection',
+               client.returncode==0 and len(stats)==1 and stats[0]['successes']>=2
+               and stats[0]['attempts']==stats[0]['successes']
+               and stats[0]['bytes']==stats[0]['successes']*len(__import__('traffic_generator').TCP_PAYLOAD),
+               {'returncode':client.returncode,'stats':stats,'stderr':client.stderr})
+    finally:
+        common.stop_process(listener)
 
 (output/'controlled-results.json').write_text(json.dumps(results,ensure_ascii=False,indent=2))
 sandbox.cleanup()

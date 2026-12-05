@@ -27,3 +27,16 @@ venv/
 /Codes/runs/
 /Codes/controller_state.json*
 /Codes/attack-*.start.json*
+
+# Local LaTeX build products and PDF QA images
+/output/
+/tmp/
+/paper/*.aux
+/paper/*.bbl
+/paper/*.blg
+/paper/*.out
+/paper/*.synctex.gz
+
+# Local classroom originals and review-only source snapshots
+/Lab code for reference/
+/review/
