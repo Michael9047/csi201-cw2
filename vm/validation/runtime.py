@@ -140,7 +140,13 @@ try:
             except subprocess.TimeoutExpired:
                 attack.terminate()
                 attack.wait(timeout=3)
-        print((out/'attack.log').read_text(), flush=True)
+        traffic = (out/'attack.log').read_text()
+        print(traffic, flush=True)
+        if mode in ['low','medium','mixed']:
+            match = re.search(r'^TRAFFIC_RESULT (.+)$',traffic,re.MULTILINE)
+            result = json.loads(match.group(1)) if match else {}
+            record('below-threshold traffic actually sent',attack.returncode==0 and
+                   result.get('successes',0)>0 and result.get('successes')==result.get('attempts'),result)
         if mode in ['mixed', 'mixed-high']:
             try:
                 legitimate.wait(timeout=12)

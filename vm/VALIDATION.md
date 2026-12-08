@@ -45,3 +45,7 @@ limactl shell cw2 python3 /mnt/cw2/vm/validate.py --stages 5 --modes topology mo
 主监测 CSV 字段保持兼容，端口明细另存 `port_monitoring.csv`。
 绘图使用真实相对秒数，按交换机和网络会话分开；流量体积是 RX bytes/interval。
 最终五轮结果必须来自重构后的同一源码快照，旧版性能表不能直接当作新版数据。
+
+## 本版补充
+
+优先参阅根目录 HANDOFF.md。运行环境可以使用系统 Ryu 或显式指定 NG_RYU_MANAGER 和 NG_RYU_PYTHON。独立实验每轮都验证恢复。vm/test_regression.py 另外检查部分发送、ICMP 上限、等待时间、完整采样及峰值。vm/report_data.py 只接受与当前 Codes 版本一致且包含完整五轮的验收目录。

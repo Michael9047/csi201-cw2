@@ -36,7 +36,7 @@ def client(host, port, duration, rate=DEFAULT_TCP_RATE):
 
 def attack(host, port, rate, duration, start_file=None):
     from traffic_generator import tcp_traffic
-    return tcp_traffic(host, port, rate, duration, start_file)
+    return tcp_traffic(host, port, rate, duration, start_file, allow_partial=True)
 
 
 def main():

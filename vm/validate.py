@@ -21,7 +21,12 @@ import time
 
 PROJECT = Path(__file__).resolve().parent.parent
 HARNESS = PROJECT/'vm/validation'
-VENV = Path.home()/'cw2-env/venv/bin'
+# Prefer an explicit Ryu environment. The classroom image may install Ryu system-wide.
+legacy = Path.home()/'cw2-env/venv/bin'
+RYU = os.environ.get('NG_RYU_MANAGER') or shutil.which('ryu-manager') or str(legacy/'ryu-manager')
+bin_dir = Path(RYU).parent
+RYU_PYTHON = os.environ.get('NG_RYU_PYTHON') or str(
+    next((bin_dir/name for name in ('python','python3') if (bin_dir/name).is_file()),sys.executable))
 STAMP = datetime.now().strftime('%Y%m%d-%H%M%S-%f')
 ROOT = Path.home()/('cw2-validation-'+STAMP)
 ENV = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
@@ -87,7 +92,7 @@ def with_controller(name, apps, callback):
     controller = None
     try:
         with (directory/'controller.log').open('w') as log:
-            controller = subprocess.Popen([str(VENV/'ryu-manager'), '--ofp-tcp-listen-port', '6633', *apps], cwd=codes, stdout=log, stderr=subprocess.STDOUT, env=ENV)
+            controller = subprocess.Popen([RYU, '--ofp-tcp-listen-port', '6633', *apps], cwd=codes, stdout=log, stderr=subprocess.STDOUT, env=ENV)
             deadline = time.monotonic()+12
             while True:
                 if controller.poll() is not None:
@@ -141,7 +146,9 @@ def main():
         ('tcp-duration2-port5002', ['--mode','tcp','--src','h1','--port','5002','--duration','2'], 25),
         ('tcp-duration4-port5002', ['--mode','tcp','--src','h1','--port','5002','--duration','4'], 25),
         ('tcp-other-destination', ['--mode','tcp','--src','h1','--dst','10.0.2.23','--duration','2'], 25),
-        ('tcp-unreachable', ['--mode','tcp','--src','h1','--dst','10.99.0.1','--duration','1'], 25),
+        ('tcp-unreachable', ['--mode','tcp','--src','h6','--dst','h7','--duration','1'], 25),
+        ('icmp-cap', ['--mode','icmp','--src','h1','--dst','h7','--duration','.6','--rate','2','--count','5'],25),
+        ('tcp-invalid', ['--mode','tcp','--src','h1','--dst','10.99.0.1','--duration','1'], 25),
         ('attack-fractional', ['--mode','attack','--src','h8','--rate','0.5','--duration','1'], 15),
     ]
     outputs = {}
@@ -152,7 +159,12 @@ def main():
             outputs[name] = result
             code, elapsed, text = result
             if name=='tcp-unreachable':
-                check(4,'unreachable child failure returns nonzero without hanging',code not in [0,124],{'code':code,'elapsed_s':elapsed})
+                check(4,'unreachable child failure returns nonzero without hanging',code==1 and 'Host command failed' in text and (client_output(text) or {}).get('successes')==0,{'code':code,'elapsed_s':elapsed})
+            elif name=='tcp-invalid':
+                check(4,'invalid destination rejected before deployment',code==2 and 'invalid destination' in text,text)
+            elif name=='icmp-cap':
+                data=client_output(text) or {}
+                check(3,'ICMP duration may end before the count cap',code==0 and 0<data.get('attempts',0)<5 and data.get('successes')==data.get('attempts'),data)
             elif name=='icmp-destination':
                 found = re.search(r'(\d+) packets transmitted, (\d+) received',text)
                 check(3,'ICMP selected source and destination work',code==0 and found and found.groups()==('5','5'),{'code':code,'log':str(directory/'cli.log')})
@@ -175,7 +187,7 @@ def main():
     # Stage 4: actual functions receive controlled packet/reply/error events.
     if 4 in selection.stages:
         directory, codes = snapshot('stage4-controlled')
-        code, _, _ = run([str(VENV/'python'),str(HARNESS/'controlled.py'),str(codes),str(directory)],codes,directory/'controlled.log',30)
+        code, _, _ = run([RYU_PYTHON,str(HARNESS/'controlled.py'),str(codes),str(directory)],codes,directory/'controlled.log',30)
         result_file=directory/'controlled-results.json'
         check(4,'controlled checks execute and produce JSON',code==0 and result_file.exists(),{'returncode':code})
         if result_file.exists():
@@ -193,7 +205,7 @@ def main():
                 for row in json.loads(result.read_text()):
                     check(5,mode+': '+row['check'],row['passed'],row['detail'])
             if mode=='monitor':
-                code,_,_=run([str(VENV/'python'),'monitoring.py','--plot','monitoring.csv'],codes,directory/'plot.log',30)
+                code,_,_=run([RYU_PYTHON,'monitoring.py','--plot','monitoring.csv'],codes,directory/'plot.log',30)
                 check(5,'two labelled monitoring graph files are generated',code==0 and all((codes/name).is_file() for name in ['active_flows.png','traffic_volume.png']),{'returncode':code})
         try:
             apps=['ryu.app.simple_switch_13'] if mode=='topology' else ['controller.py','monitoring.py']
@@ -209,7 +221,7 @@ def main():
         def exercise(directory,codes):
             code,_,_=run(['sudo','-n','env','PYTHONDONTWRITEBYTECODE=1','python3','-u',
                          'experiment.py','--runs',str(selection.performance_runs)],
-                        codes,directory/'experiment.log',180+45*selection.performance_runs)
+                        codes,directory/'experiment.log',180+95*selection.performance_runs)
             check(6,'strict integration and performance command succeeds',code==0,{'returncode':code})
             result=codes/'results.csv'
             if not result.exists():
@@ -229,7 +241,7 @@ def main():
             sessions=[row.get('session_id') for row in metadata]
             check(6,'every run has a distinct session and verified clean reset',
                   len(metadata)==selection.performance_runs and len(set(sessions))==selection.performance_runs
-                  and all(row['status']=='PASS' and not row['reset_state']['connected']
+                  and all(row['status']=='PASS' and row.get('recovered') and not row['reset_state']['connected']
                           and not row['reset_state']['seen_tcp_flows'] for row in metadata),metadata)
         try:
             with_controller('stage6-integration',['controller.py','monitoring.py'],exercise)

@@ -222,10 +222,10 @@ class Monitoring(app_manager.RyuApp):
                 current['rx_packets'],current['tx_packets'],current['rx_bytes'],current['tx_bytes'],
                 delta['rx_bytes'],delta['tx_bytes'],delta['rx_packets'],cycle['sample_id'],
                 cycle['session_id'],cycle['interval_s']])
-        with open(MONITORING_CSV, 'a', newline='') as stream:
-            csv.writer(stream).writerows(rows)
         with open(PORT_MONITORING_CSV, 'a', newline='') as stream:
             csv.writer(stream).writerows(port_rows)
+        with open(MONITORING_CSV, 'a', newline='') as stream:
+            csv.writer(stream).writerows(rows)
         self.pending.clear()
         self.send_event_to_observers(EventStatsSample(sample))
 

@@ -23,9 +23,9 @@ from common import host_command, ping_counts, positive, stop_process, write_json
 from config import (HOSTS, SERVER_IP, TEST_IP, CONTROLLER_IP, CONTROLLER_PORT,
                     TCP_SERVER_PORT, DETECT_THRESHOLD, MONITOR_INTERVAL,
                     MITIGATION_TIMEOUT, BARRIER_TIMEOUT, CONTROLLER_STATE_JSON,
-                    SECURITY_EVENTS_CSV, MONITORING_CSV, RESULTS_CSV, P_IDS_DROP)
+                    SECURITY_EVENTS_CSV, MONITORING_CSV, RESULTS_CSV, PORT_MONITORING_CSV, P_IDS_DROP)
 from topology import build_net
-from traffic_generator import TCP_TOOLS, TCP_PAYLOAD, _start_server, run_icmp, run_normal_tcp, run_attack
+from traffic_generator import TCP_TOOLS, TCP_PAYLOAD, _start_server, run_icmp, run_normal_tcp
 
 SWITCHES = ['s1','s2','s3']
 RESULT_HEADER = ['run','avg_rtt_ms','active_openflow_flows','intrusion_detection_s','mitigation_response_s']
@@ -127,9 +127,7 @@ def run_attack_and_measure(net, rate, duration, timeout_extra=8):
             str(rate),str(duration),'--start-file',str(start_file)],stdout=log,stderr=subprocess.STDOUT)
     net._cw2_processes.append(attack)
     deadline = time.monotonic()+duration+timeout_extra+BARRIER_TIMEOUT
-    peak = 0
     while time.monotonic() < deadline:
-        peak = max(peak,count_active_flows(net))
         if start_file.exists():
             started = json.loads(start_file.read_text())
             for row in read_csv(SECURITY_EVENTS_CSV)[previous:]:
@@ -141,7 +139,7 @@ def run_attack_and_measure(net, rate, duration, timeout_extra=8):
                 detection = float(row['alert_monotonic'])-started['monotonic']
                 mitigation = float(row['mitigation_response_s'])
                 _require(detection>=0 and mitigation>0,'Invalid monotonic security timing')
-                return {'detection':detection,'mitigation':mitigation,'peak_flows':peak,
+                return {'detection':detection,'mitigation':mitigation,'finish_by':started['monotonic']+duration,
                         'alert':row,'process':attack,'log_path':str(log_path)}
         if attack.poll() not in [None,0]:
             raise RuntimeError('Traffic process failed:\n'+log_path.read_text())
@@ -158,7 +156,8 @@ def run_attack_with_retry(net, rate, duration, retries=1):
 
 def finish_attack(result):
     try:
-        code = result['process'].wait(timeout=10)
+        remaining = max(0, result['finish_by'] - time.monotonic())
+        code = result['process'].wait(timeout=remaining+3)
     except subprocess.TimeoutExpired:
         stop_process(result['process'])
         raise RuntimeError('Traffic process did not finish')
@@ -189,6 +188,38 @@ def wait_monitoring(start_epoch, timeout=2*MONITOR_INTERVAL+3):
     raise RuntimeError('No fresh complete monitoring sample from all three switches')
 
 
+def peak_sample(rows):
+    """Largest simultaneous sample sum, including mitigation and recovery."""
+    groups = {}
+    _require(len({r['session_id'] for r in rows}) == 1, 'Expected one monitoring session')
+    for row in rows:
+        sample = groups.setdefault(int(row['sample_id']), {})
+        switch = row['dpid']
+        value = int(row['active_flows'])
+        _require(switch not in sample and value >= 0, 'Invalid or duplicate switch count')
+        sample[switch] = value
+    _require(all(set(g) == {'1','2','3'} for g in groups.values()), 'Incomplete switch sample')
+    return max(((sum(g.values()), i) for i,g in groups.items()), key=lambda pair:pair[0])
+
+
+def verify_recovery(net, alert):
+    # A workload longer than one ban may have triggered another confirmed rule.
+    session = alert['session_id']
+    deadline = time.monotonic()+MITIGATION_TIMEOUT+BARRIER_TIMEOUT+2*MONITOR_INTERVAL+5
+    while time.monotonic() < deadline:
+        events = [e for e in read_csv(SECURITY_EVENTS_CSV)
+                  if e['session_id']==session and e['source_ip']==TEST_IP
+                  and float(e['alert_epoch'])>=float(alert['alert_epoch'])]
+        _require(events and all(e['status']=='MITIGATED' for e in events),'Missing or failed mitigation')
+        expiry = float(events[-1]['mitigation_monotonic'])+MITIGATION_TIMEOUT
+        if time.monotonic() >= expiry and not drop_rule_present(net,TEST_IP):
+            _require(ping_ok(net,'h8',SERVER_IP),'h8 did not recover after mitigation timeout')
+            print('RECOVERY PASS: DROP expired and h8 reached h7',flush=True)
+            return
+        time.sleep(.25)
+    raise RuntimeError('Mitigation DROP did not expire')
+
+
 def functional_verify(net, attack_rate=None, duration=5):
     print('FUNCTIONAL VERIFICATION (strict acceptance)',flush=True)
     started = time.time()
@@ -206,18 +237,14 @@ def functional_verify(net, attack_rate=None, duration=5):
     wait_monitoring(started)
     print('[4] ICMP, normal TCP and complete flow/port CSV sample: PASS',flush=True)
     before = len(read_csv(SECURITY_EVENTS_CSV))
-    run_attack(net,'h8',SERVER_IP,TCP_SERVER_PORT,1,2*MONITOR_INTERVAL+1)
+    run_normal_tcp(net,'h8',SERVER_IP,TCP_SERVER_PORT,2*MONITOR_INTERVAL+1,rate=1)
     time.sleep(MONITOR_INTERVAL+.2)
     _require(len(read_csv(SECURITY_EVENTS_CSV))==before,'Low-rate traffic triggered an alert')
     result = run_attack_with_retry(net,attack_rate or DETECT_THRESHOLD*4,duration)
     _require(all(verify_mitigation(net)),'Blocking rule, blocked h8 or legitimate communication check failed')
     finish_attack(result)
     print('[5] detection, confirmed DROP and legitimate communication: PASS',flush=True)
-    deadline = float(result['alert']['mitigation_epoch'])+MITIGATION_TIMEOUT+1
-    while time.time()<deadline:
-        time.sleep(min(1,deadline-time.time()))
-    _require(not drop_rule_present(net,TEST_IP),'Mitigation DROP did not expire')
-    _require(ping_ok(net,'h8',SERVER_IP),'h8 did not recover after mitigation timeout')
+    verify_recovery(net,result['alert'])
     print('[6] timeout-based recovery: PASS',flush=True)
     return True
 
@@ -228,8 +255,10 @@ def _mean(values):
     return statistics.mean(values)
 
 
-def _archive_csv(source, target, start_row):
+def _archive_csv(source, target, start_row, last_sample=None):
     rows = read_csv(source)[start_row:]
+    if last_sample is not None:
+        rows = [r for r in rows if int(r['sample_id']) <= last_sample]
     _require(bool(rows),'No evidence rows to archive: '+source)
     with open(source,newline='') as stream:
         header = next(csv.reader(stream))
@@ -261,23 +290,33 @@ def run_evaluation(runs=5, attack_rate=None, duration=5):
         try:
             before_state = wait_controller_idle()
             before_monitor = len(read_csv(MONITORING_CSV))
+            before_ports = len(read_csv(PORT_MONITORING_CSV))
             before_security = len(read_csv(SECURITY_EVENTS_CSV))
-            started = time.time()
             net = build_net(CONTROLLER_IP,CONTROLLER_PORT)
             state = controller_state()
             _require(state['session_id']>before_state['session_id'],'Controller reused the previous topology session')
             metadata['session_id'] = state['session_id']
             _require(ping_ok(net,'h1',SERVER_IP),'Warm-up failed')
             rtt = ping_rtt(net,'h1',SERVER_IP)
+            normal = run_normal_tcp(net,'h1',SERVER_IP,TCP_SERVER_PORT,2)
+            (directory/'normal.log').write_text(normal)
             measured = run_attack_with_retry(net,rate,duration)
             _require(all(verify_mitigation(net)),'Independent run failed mitigation acceptance')
             finish_attack(measured)
-            wait_monitoring(started)
-            _archive_csv(MONITORING_CSV,directory/'monitoring.csv',before_monitor)
+            verify_recovery(net,measured['alert'])
+            # Seal both traces at the first complete poll after the recovery probe.
+            final_group = wait_monitoring(time.time())
+            last = int(final_group['1']['sample_id'])
+            _archive_csv(MONITORING_CSV,directory/'monitoring.csv',before_monitor,last)
+            _archive_csv(PORT_MONITORING_CSV,directory/'port_monitoring.csv',before_ports,last)
             _archive_csv(SECURITY_EVENTS_CSV,directory/'security_events.csv',before_security)
+            samples = read_csv(directory/'monitoring.csv')
+            peak, peak_id = peak_sample(samples)
+            metadata.update(recovered=True, peak_sample_id=peak_id, last_sample_id=last,
+                flow_metric='Maximum sum of non-table-miss entries across complete polls through recovery')
             from plotting import plot_monitoring
             plot_monitoring(str(directory/'monitoring.csv'),str(directory/'active_flows.png'),str(directory/'traffic_volume.png'))
-            row = [number,rtt,measured['peak_flows'],measured['detection'],measured['mitigation']]
+            row = [number,rtt,peak,measured['detection'],measured['mitigation']]
             _require(all(math.isfinite(float(value)) and value>=0 for value in row),'Nonfinite performance value')
             rows.append(row)
             shutil_log = Path(measured['log_path']).read_text()

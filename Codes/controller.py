@@ -423,19 +423,19 @@ class NetGuardianController(app_manager.RyuApp):
             number_new = len(flows)
             flow_rate = number_new / elapsed
             self.logger.info(
-                'Source=%s NewFlows=%s Rate=%.6f flows/s Threshold=%.2f sample=%s',
-                source_ip, number_new, flow_rate, DETECT_THRESHOLD, sample['sample_id']
+                'Source=%s NewFlows=%s Rate=%.6f flows/s Threshold=%.2f sample=%s interval=%.9fs',
+                source_ip, number_new, flow_rate, DETECT_THRESHOLD, sample['sample_id'], elapsed
             )
             if (flow_rate > DETECT_THRESHOLD
                     and source_ip not in self.pending_mitigations
                     and time.monotonic() >= self.mitigations.get(source_ip, 0)):
-                self._trigger_alert(source_ip, flow_rate, sample['sample_id'])
+                self._trigger_alert(source_ip, flow_rate, sample['sample_id'], elapsed)
         now = time.monotonic()
         self.seen_tcp_flows = {five:observed for five,observed in self.seen_tcp_flows.items()
                               if now-observed['time'] <= _FLOW_SEEN_TTL}
         self._dump_state()
 
-    def _trigger_alert(self, src_ip, rate, sample_id=0):
+    def _trigger_alert(self, src_ip, rate, sample_id=0, elapsed=None):
         if src_ip == SERVER_IP or not self.datapaths:
             raise ValueError('Mitigation requires a client source and connected switches')
         now = time.monotonic()
@@ -444,9 +444,9 @@ class NetGuardianController(app_manager.RyuApp):
             'waiting':set(self.datapaths),'confirmed':set()}
         self.pending_mitigations[src_ip] = pending
         self.logger.warning(
-            'IDS ALERT: timestamp=%s source=%s rate=%.6f flows/s threshold=%.2f interval=%.2fs',
+            'IDS ALERT: timestamp=%s source=%s rate=%.6f flows/s threshold=%.2f sample=%s interval=%.9fs nominal=%.2fs',
             time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(pending['alert_epoch'])),
-            src_ip, rate, DETECT_THRESHOLD, MONITOR_INTERVAL
+            src_ip, rate, DETECT_THRESHOLD, sample_id, elapsed if elapsed is not None else MONITOR_INTERVAL, MONITOR_INTERVAL
         )
         try:
             self._mitigate(src_ip)

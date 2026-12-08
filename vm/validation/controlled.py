@@ -122,14 +122,14 @@ for index in range(24):
 deliver(c,40000,dpid=1)
 record('Packet_In deduplicates initiator five-tuples across switches',len(c.seen_tcp_flows)==24)
 alerts = []
-c._trigger_alert = lambda src,rate,sample_id=0: alerts.append((src,rate))
+c._trigger_alert = lambda src,rate,sample_id=0,elapsed=None: alerts.append((src,rate))
 sample(c)
 record('12 client connections/s exclude server replies and do not alert',not alerts)
 for count, expected in [(40,False),(41,True)]:
     c = controller()
     for index in range(count): deliver(c,40000+index)
     alerts = []
-    c._trigger_alert = lambda src,rate,sample_id=0: alerts.append((src,rate))
+    c._trigger_alert = lambda src,rate,sample_id=0,elapsed=None: alerts.append((src,rate))
     sample(c)
     record('exact threshold: %d initiator flows per two seconds'%count,
            bool(alerts)==expected and (not alerts or alerts==[('10.0.3.99',count/2)]),alerts)
@@ -140,13 +140,13 @@ for index in range(100):
 deliver(c,45000,client='10.0.1.11')
 deliver(c,45000,reverse=True,client='10.0.1.11')
 alerts = []
-c._trigger_alert = lambda src,rate,sample_id=0: alerts.append((src,rate))
+c._trigger_alert = lambda src,rate,sample_id=0,elapsed=None: alerts.append((src,rate))
 sample(c)
 record('mixed traffic identifies only the high-rate initiating client',alerts==[('10.0.3.99',50.0)],alerts)
 c = controller()
 for index in range(41): deliver(c,40000+index)
 alerts = []
-c._trigger_alert = lambda src,rate,sample_id=0: alerts.append((src,rate))
+c._trigger_alert = lambda src,rate,sample_id=0,elapsed=None: alerts.append((src,rate))
 sample(c,confirmed=False)
 record('IDS requires corroborating switch statistics',not alerts)
 

@@ -43,7 +43,18 @@ python3 monitoring.py --plot monitoring.csv
 FAILED rows have no mitigation completion time. Old incompatible CSV schemas are
 preserved under a `.legacy-<timestamp>.csv` name.
 
-Priority/timeout definitions:
+Normal TCP requires every attempted send to succeed. The high-rate mode tolerates
+partial failures during mitigation but still fails if nothing was sent. A successful
+send describes the local socket. ICMP count caps the number of probes within the
+duration. A lost reply fails the test.
+
+Each quantitative trial checks normal TCP, selective blocking and natural recovery.
+The active entry metric is the maximum sum across the three switches at one complete
+poll, through recovery. See peak_sample_id in metadata.json. The per-run directory
+contains both monitoring CSVs, the security log, both traffic logs and plots.
+The results CSV stores RTT in milliseconds and both response times in seconds.
+
+Priority and timeout definitions
 
 | Priority | Purpose | Timeout |
 |---|---|---|
@@ -62,7 +73,7 @@ Classroom-style host execution in an already running Mininet CLI:
 # The topology directory must be accessible inside the host namespace.
 h7 python3 tcp_tools.py server 5001 > /tmp/cw2-manual-server.log 2>&1 &
 h1 python3 traffic_generator.py --in-host --type tcp --dst h7 --rate 5 --duration 5
-h8 python3 traffic_generator.py --in-host --type tcp --dst h7 --rate 50 --duration 6
+h8 python3 traffic_generator.py --in-host --type attack --dst h7 --rate 50 --duration 6
 h1 python3 traffic_generator.py --in-host --type icmp --dst h7 --rate 5 --duration 3
 ```
 

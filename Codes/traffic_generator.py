@@ -65,10 +65,11 @@ def icmp_traffic(dst, rate, duration, count=None):
     return result
 
 
-def tcp_traffic(dst, port, rate, duration, start_file=None):
+def tcp_traffic(dst, port, rate, duration, start_file=None, *, allow_partial=False):
     rate, duration, port = positive(rate), positive(duration), port_number(port)
     interval = 1.0 / rate
     count = successes = sent_bytes = 0
+    last_error = None
     start = time.monotonic()
     if start_file:
         write_json(start_file, {'epoch':time.time(), 'monotonic':start})
@@ -82,13 +83,17 @@ def tcp_traffic(dst, port, rate, duration, start_file=None):
                 sock.sendall(TCP_PAYLOAD)
                 successes += 1
                 sent_bytes += len(TCP_PAYLOAD)
-        except OSError:
-            pass  # Attempts after a mitigation DROP may time out.
+        except OSError as error:
+            last_error = str(error)
         next_send = max(next_send+interval, time.monotonic())
         _pace(next_send, deadline)
     result = _report('tcp', count, successes, sent_bytes, start, rate)
+    if count != successes:
+        print('TCP failed attempts=%d last_error=%s' % (count-successes,last_error), flush=True)
     if not successes:
         raise RuntimeError('No TCP payload was sent; verify destination and listener')
+    if not allow_partial and successes != count:
+        raise RuntimeError('Normal TCP partial success: %d/%d sends' % (successes,count))
     return result
 
 
@@ -130,24 +135,28 @@ def run_icmp(net, src, dst_ip, count=5, interval=.2, duration=None):
         command += ['--count', str(count)]
     out = host_command(net.get(src), command, duration+4)
     sent, received = ping_counts(out)
-    if sent != received or (count is not None and sent != count):
+    if not sent or sent != received or (count is not None and sent > count):
         raise RuntimeError('ICMP experiment lost probes:\n'+out)
     print(out, flush=True)
     return out
 
 
-def run_normal_tcp(net, src, dst_ip, port, duration, rate=DEFAULT_TCP_RATE):
+def _run_tcp(net, src, dst_ip, port, duration, rate, mode):
     duration, rate = positive(duration), positive(rate)
     dst_ip = destination(dst_ip)
     _start_server(net, port, dst_ip)
-    out = host_command(net.get(src), ['python3', WORKER, '--in-host', '--type', 'tcp',
+    out = host_command(net.get(src), ['python3', WORKER, '--in-host', '--type', mode,
         '--dst', dst_ip, '--port', str(port), '--duration', str(duration), '--rate', str(rate)], duration+4)
     print(out, flush=True)
     return out
 
 
+def run_normal_tcp(net, src, dst_ip, port, duration, rate=DEFAULT_TCP_RATE):
+    return _run_tcp(net, src, dst_ip, port, duration, rate, 'tcp')
+
+
 def run_attack(net, src, dst_ip, port, rate, duration):
-    return run_normal_tcp(net, src, dst_ip, port, duration, rate)
+    return _run_tcp(net, src, dst_ip, port, duration, rate, 'attack')
 
 
 def main():
@@ -177,14 +186,15 @@ def main():
             if args.mode == 'icmp':
                 icmp_traffic(args.dst, rate, args.duration, args.count)
             else:
-                tcp_traffic(args.dst, args.port, rate, args.duration, args.start_file)
+                tcp_traffic(args.dst, args.port, rate, args.duration, args.start_file,
+                            allow_partial=args.mode == 'attack')
         else:
             from topology import build_net
             net = build_net(CONTROLLER_IP, CONTROLLER_PORT)
             if args.mode == 'icmp':
                 run_icmp(net, src, args.dst, args.count, 1.0/rate, args.duration)
             else:
-                run_normal_tcp(net, src, args.dst, args.port, args.duration, rate)
+                _run_tcp(net, src, args.dst, args.port, args.duration, rate, args.mode)
     except (RuntimeError, ValueError, OSError, subprocess.SubprocessError) as error:
         print('ERROR: '+str(error), file=sys.stderr, flush=True)
         return 1

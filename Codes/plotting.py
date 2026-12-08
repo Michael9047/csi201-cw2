@@ -51,7 +51,14 @@ def plot_monitoring(csv_path=MONITORING_CSV, out_flows='active_flows.png', out_v
     for field, ylabel, title, output in [
         (0, 'Active non-table-miss flow entries', 'Active Flows vs Time', out_flows),
         (1, 'Physical-port RX bytes per interval', 'Traffic Volume vs Time', out_volume)]:
-        plt.figure(figsize=(10, 5))
+        plt.figure(figsize=(8, 4.2))
+        ax = plt.gca()
+        from matplotlib import font_manager
+        family = next((name for name in ['Times New Roman','Liberation Serif','DejaVu Serif']
+                       if name in {f.name for f in font_manager.fontManager.ttflist}), 'serif')
+        ax.spines['top'].set_visible(False)
+        ax.spines['right'].set_visible(False)
+        palette = ['#1E3A6E','#4C7BBF','#8E56B7']
         for segment, session in enumerate(sessions, 1):
             origin = datetime.fromisoformat(session[0]['timestamp'])
             dpids = sorted({dpid for sample in session for dpid in sample['switches']})
@@ -62,15 +69,23 @@ def plot_monitoring(csv_path=MONITORING_CSV, out_flows='active_flows.png', out_v
                 label = 'Switch %s' % dpid
                 if len(sessions) > 1:
                     label += ' / session %s segment %s' % (session[0]['session_id'], segment)
+                index = (int(dpid)-1) % len(palette)
+                style = dict(color=palette[index],marker=['o','s','^'][index],
+                             linestyle=['-','--',':'][index],markersize=4,
+                             markerfacecolor='white',label=label)
                 if field == 0:
-                    plt.step(times, values, where='post', label=label)
+                    plt.step(times, values, where='post', **style)
                 else:
-                    plt.plot(times, values, marker='o', markersize=3, label=label)
+                    plt.plot(times, values, **style)
         plt.xlabel('Time from first sample in each session (s)')
         plt.ylabel(ylabel)
         plt.title(title)
-        plt.legend()
-        plt.grid(True)
+        legend = plt.legend(frameon=False)
+        for item in [ax.title,ax.xaxis.label,ax.yaxis.label,*ax.get_xticklabels(),
+                     *ax.get_yticklabels(),*legend.get_texts()]:
+            item.set_fontfamily(family)
+            item.set_color('#0B132B')
+        plt.grid(axis='y', color='#E0E9F6')
         plt.tight_layout()
         plt.savefig(output, dpi=300)
         plt.close()
