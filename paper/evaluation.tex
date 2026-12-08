@@ -1,6 +1,6 @@
 \section{Testing and Results}
 \subsection{Deployment and access policy (Tasks 1 and 2)}
-The initial VirtualBox deployment comprised eight hosts and three switches. Before the access policy was enabled, all 56 directed host pairs exchanged probes (Fig.~\ref{deploy}). The switch inspection showed three live controller connections and OpenFlow 1.3 on every bridge. Table~\ref{hosts} lists the configured addresses.
+The initial VirtualBox deployment comprised eight hosts and three switches. Task 1 checks baseline connectivity with the basic Ryu learning switch. Before enabling the guest policy, \texttt{pingall} reached all 56 directed host pairs (Fig.~\ref{deploy}). The switch inspection showed three live controller connections and OpenFlow 1.3 on every bridge. Table~\ref{hosts} lists the configured addresses.
 
 \begin{table}[t]\caption{Configured host assignments. All addresses use /16. The common MAC prefix is 00:00:00:00.}\label{hosts}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllll@{}}\toprule
@@ -15,7 +15,7 @@ h7 & Server & s3 & 10.0.3.40 & 03:20\\
 h8 & Test client & s3 & 10.0.3.99 & 03:99\\\bottomrule
 \end{tabular*}\end{table}
 
-With the policy enabled, h1 reached the protected server h7. The guest h6 could still reach h1 but received no replies from h7 (Fig.~\ref{policy}). The two successful paths show that h6 could still send traffic and h7 could still reply to an authorised host.
+For Task 2, we enabled the NetGuardian guest policy and repeated selected reachability checks. The authorised host h1 reached the protected server h7. The guest h6 could still reach h1 but received no replies from h7 (Fig.~\ref{policy}). The two successful paths show that h6 could still send traffic and h7 could still reply to an authorised host.
 
 The s3 table initially held the priority-30 guest DROP and priority-10 ICMP entries, each with a five-second idle timeout. Seven seconds later those entries had expired. The priority-zero table-miss action remained. The later dump also contained ARP entries, which explains why the table still contained dynamic rules.
 

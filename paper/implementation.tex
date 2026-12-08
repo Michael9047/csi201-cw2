@@ -4,7 +4,7 @@
 
 We adapted the laboratory topology, learning switch, traffic loop and statistics handlers~\cite{labs}. Our extensions link each decision to a complete sample, check confirmations across switches and preserve evidence for independent trials.
 
-The Mininet builder in \file{topology.py} assigns each address explicitly from \file{config.py}. The same configuration supplies both applications with the protected address, rule priorities and timers. A switch can connect before its first rule is ready. To prevent the first probe from racing controller setup, the builder waits for both a live connection and a table-miss entry on every bridge.
+Following the Mininet deployment in Lab 8~\cite{labs}, \file{topology.py} creates a remote Ryu controller and three OpenFlow 1.3 switches. It adds the eight hosts with the IP and MAC addresses in \file{config.py}, connects each host to its assigned switch and links s1 to s2 and s2 to s3. The same configuration supplies both applications with the protected address, rule priorities and timers. A switch can connect before its first rule is ready. To prevent the first probe from racing controller setup, the builder waits for both a live connection and a table-miss entry on every bridge.
 
 \subsection{Preserving visibility after learning}
 The handler in \file{controller.py} logs the learned port and datapath. For a known path, a FlowMod sets up subsequent forwarding. A PacketOut carries the triggering frame or references its switch buffer. Including both transport ports in TCP matches ensures that a fresh client port creates a new match on an already learned path. This increases occupancy during bursts.

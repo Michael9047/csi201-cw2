@@ -15,13 +15,14 @@ NetGuardian applies two restrictions to server h7. Guest h6 always lacks access.
 \end{figure}
 
 \section{Related Work}
-OpenFlow lets a controller assign actions to packet matches and leave subsequent forwarding to switches~\cite{mckeown2008,ofspec}. Match granularity matters here. A rule covering all TCP traffic between two hosts saves table space, but a later connection between them can reuse that rule. NetGuardian includes transport ports in learned TCP matches. This preserves the signal needed for detection at the cost of more entries during a burst.
 
-Mininet runs host processes and switches on a shared machine~\cite{lantz2010}. Rebuilding the topology gives each trial fresh tables and fixed host assignments, although scheduling still affects timing.
+OpenFlow lets a controller install rules that switches use to forward matching packets locally~\cite{mckeown2008}. In the Lab 9 learning switch, the controller learns which port leads to a MAC address and installs a forwarding rule when it knows the destination~\cite{labs}. NetGuardian also matches the TCP source and destination ports supported by OpenFlow 1.3~\cite{ofspec}. A connection using a new source port can therefore reach the controller even when the path between the hosts is already known. This finer match can increase the number of flow entries.
 
-FlowSense infers utilisation from control messages that switches already send~\cite{yu2013}. Our detector needs a decision opportunity while connections are still active. Periodic polling supplies one even when no rule has expired. The cost is a pair of requests per switch on each poll and a wait for the replies.
+Mininet runs host processes and software switches on one machine~\cite{lantz2010}. NetGuardian uses a Python topology to recreate the same hosts, addresses and links for each trial. This keeps the network configuration consistent, although the hosts still share the virtual machine's resources.
 
-Braga, Mota and Passito used OpenFlow traffic statistics to detect flooding~\cite{braga}. Our policy requires attribution to an individual client. A count per source gives the controller both a decision variable and the address to restrict. The event log records the measured rate alongside the threshold so that a decision can be checked against its sampling interval.
+FlowSense estimates link utilisation from messages the switches already send to the controller~\cite{yu2013}. NetGuardian follows the polling approach practised in Lab 10~\cite{labs}. It requests flow and port statistics from each switch every two seconds by default. This gives the controller regular observations while connections are active, at the cost of two requests per switch per poll.
+
+Braga et al. used several flow statistics and a self-organising map to detect flooding~\cite{braga}. NetGuardian uses the threshold method studied in Lab 11 to measure the rate at which each source starts new TCP flows~\cite{labs}. The controller identifies new flows by their five-tuples and divides the count for each source by the elapsed time. If the rate exceeds the threshold, a temporary DROP rule blocks that source's traffic to h7 while other clients retain access.
 
 \begin{figure*}[t]\centering\input{figures/architecture}
 \caption{Module interactions in one experiment. The two lower modules run under Ryu. The monitor publishes one completed sample to the controller. The experiment driver writes the four performance measures to \file{results.csv}.}\label{arch}
