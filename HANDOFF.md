@@ -25,7 +25,7 @@ sudo -H env NG_RYU_MANAGER="$(command -v ryu-manager)" NG_RYU_PYTHON="$(command 
 
 ## 2　从同一批实验更新报告
 
-将下方路径换成 EVIDENCE 实际目录。可把完整目录复制回 Mac，在同版本项目中执行。本次更新未附新版报告。请将组内新版 Overleaf 项目解压，把其目录作为第二个参数。不要写入仓库的旧版 paper。建议先备份原始工作稿。
+将下方路径换成 EVIDENCE 实际目录。可把完整目录复制回 Mac，在同版本项目中执行。默认更新仓库中的 paper 目录。若另有组内共享的 Overleaf 源码，将其解压目录作为第二个参数。建议先备份原始工作稿。
 
 ```bash
 python3 vm/report_data.py "/path/to/cw2-validation-..." "/path/to/NetGuardian_Overleaf"
@@ -33,7 +33,7 @@ python3 vm/report_data.py "/path/to/cw2-validation-..." "/path/to/NetGuardian_Ov
 
 脚本核对源码、五轮会话、重置、恢复、交换机确认、逐样本峰值和平均值，重建表格、曲线输入及来源清单。原始 CSV 的缓解时间为秒，报告以毫秒显示。不要把不同批次拼成一张表。检查正文对波动、超时和并发的解释是否符合新记录。记录 Debian 容器的版本只用于本地验证。完成课程机实验后用真实环境更新 environment.tex，再移除工作稿提示。
 
-截图按 新版 Overleaf 项目的 screenshots/README.txt 放入。填写 team.tex，核对姓名学号、实际比例和 AI 使用说明。使用 XeLaTeX 编译 main.tex，确认封面加六页、图注和引用。图中示意结构来自拓扑及程序，折线数据来自原始监控记录。
+截图按新版 Overleaf 项目的 screenshots/README.txt 放入。填写 team.tex，核对姓名学号、实际比例和 AI 使用说明。使用 XeLaTeX 编译 main.tex，确认封面加六页、图注和引用。图中示意结构来自拓扑及程序，折线数据来自原始监控记录。
 
 ## 3　组内分工与证据
 

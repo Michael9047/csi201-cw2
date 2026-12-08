@@ -1,188 +1,50 @@
-% Format reference: https://www.overleaf.com/latex/templates/ieee-conference-template/grfzhhncsfqn
-% IEEEtran conference mode owns the two-column geometry and type sizes.
+% !TeX program = xelatex
 \documentclass[conference]{IEEEtran}
-\usepackage[T1]{fontenc}
-\usepackage{cite}
-\usepackage{amsmath,amssymb}
-\usepackage{graphicx}
-\usepackage{mathptmx}
-\usepackage{booktabs}
-\usepackage{url}
-\usepackage[hidelinks]{hyperref}
-\graphicspath{{figures/}}
-\input{data/metrics.tex}
+\input{style}
+\usepackage{microtype,booktabs,tabularx,graphicx,cite,url,amsmath,tikz}
+\usetikzlibrary{arrows.meta,positioning,calc}
+\usepackage[hidelinks,hypertexnames=false,pdfpagelabels=false]{hyperref}
+\newcommand{\file}[1]{\textnormal{#1}}
+\input{team}
+\input{data/metrics}
+\input{environment}
+\hypersetup{pdftitle={NetGuardian | Enterprise SDN Management}}
 \begin{document}
-\title{NetGuardian: Integrated SDN Management with\protect\\Statistics-Assisted Detection and Timed Mitigation}
-\author{\IEEEauthorblockN{CSI201 Coursework II Team}
-\IEEEauthorblockA{Internal review draft based on the classroom-code refactor\\
-Author names, student IDs, and contributions awaiting confirmation}}
+\onecolumn\thispagestyle{empty}
+\noindent{\rmfamily CSI201 \quad Introduction to Networking\hfill 2026/27 \quad Semester 1}\par
+\noindent{\color{sea}\rule{\linewidth}{1pt}}
+\vspace*{38mm}
+
+\noindent{\rmfamily\large COURSEWORK II \quad / \quad TEAM REPORT\par}
+\vspace{6mm}
+\noindent{\color{ink}\rmfamily\bfseries\fontsize{38}{43}\selectfont NetGuardian\par}
+\vspace{4mm}
+\noindent{\rmfamily\LARGE Selective Access Control and Timed Mitigation\\[4pt]in an OpenFlow Network\par}
+\vspace{23mm}
+{\large\renewcommand{\arraystretch}{1.85}
+\def\member#1#2#3{#1 & #2\\}
+\noindent\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}ll@{}}
+\toprule\textbf{Full name}&\textbf{Student ID}\\\midrule
+\members\bottomrule
+\end{tabular*}\par}
+\vfill
+\noindent{\color{sea}\rule{\linewidth}{.6pt}}\par
+\noindent Xi'an Jiaotong-Liverpool University\hfill December 2026
+\par\medskip\noindent{\color{navy}\small\ReportStatus}
+\clearpage\twocolumn\setcounter{page}{1}
+\title{NetGuardian: Selective Access Control and Timed\\Mitigation in an OpenFlow Network}
+\author{CSI201 Introduction to Networking}
 \maketitle
-
-\begin{abstract}
-Programmable enterprise networks require forwarding, access control, monitoring, and security responses to operate consistently. NetGuardian integrates these functions using a Ryu controller, three OpenFlow switches, and eight Mininet hosts. The controller learns Layer-2 destinations, restricts guest access to a protected server, and identifies new TCP connection attempts using initial SYN five-tuples. A single monitoring application correlates complete flow and port statistics with packet observations before calculating per-source creation rates. Sources exceeding a configurable threshold receive temporary high-priority blocking rules, with Barrier replies used to confirm control-plane processing. Functional tests verify connectivity, policy enforcement, monitoring, selective mitigation, and timeout recovery. Five independently reset network runs on a local Ubuntu ARM virtual machine give mean normal-operation round-trip time of \MeanRTT{} ms, mean peak occupancy of \MeanFlows{} non-table-miss entries, mean detection delay of \MeanDetection{} s, and mean mitigation confirmation of \MeanMitigation{} ms. These results characterize the controlled virtual testbed; school-image compatibility and submission evidence assembly remain pending.
-\end{abstract}
-\begin{IEEEkeywords}
-software-defined networking, OpenFlow, Mininet, monitoring, intrusion detection
-\end{IEEEkeywords}
-
-\section{Introduction}
-Software-defined networking (SDN) exposes forwarding behavior to programmable control logic. OpenFlow provides a common interface for managing switch flow tables, enabling policies to be expressed independently of individual switch configuration interfaces~\cite{mckeown2008}. This separation is useful when an enterprise must coordinate ordinary connectivity with restrictions on sensitive services. A controller must nevertheless distinguish legitimate learning activity, policy-denied traffic, and abnormal connection creation: treating every observed packet as a new security event can misidentify servers or overcount multi-switch paths.
-
-NetGuardian addresses this problem in a small enterprise network with administration, staff, engineering, guest, server, and security-test hosts. The protected server must remain reachable to authorized clients. Guest traffic to the server must be denied without isolating the guest from unrelated destinations. A controlled high-rate source must be detected and temporarily blocked while legitimate communication remains available. Monitoring must provide interpretable evidence of these changes rather than silently combining incompatible counters.
-
-The implementation integrates topology deployment, MAC learning, IPv4 policy enforcement, configurable traffic generation, statistics collection, and automatic mitigation. Its security mechanism uses a deliberately simple threshold on distinct initial TCP connections toward the protected server. Packet observations supply flow identity and arrival time; complete OpenFlow samples supply supporting switch evidence. The evaluation separates functional acceptance from five repeated measurements, and distinguishes control-plane confirmation from observed data-plane blocking. The objective is a reproducible course-scale implementation, rather than a claim of a new detection algorithm or production-wide attack coverage.
-
-\section{Related Work}
-McKeown et al. describe OpenFlow as an interface through which controllers modify forwarding behavior using switch flow tables~\cite{mckeown2008}. NetGuardian applies this model to three cooperating rule classes: learned forwarding, a guest restriction, and temporary security blocks. Their precedence is explicit so that learning cannot override a deny decision. The protocol specification defines the matching, counters, expiration, and ordering primitives used by this implementation~\cite{ofspec}.
-
-Mininet supports programmable network prototypes using operating-system processes and network namespaces~\cite{lantz2010}. It is appropriate here because host applications and Open vSwitch can run within one reproducible testbed. However, sharing a virtual machine means that controller scheduling, switch execution, and host traffic compete for the same resources. The measured sub-millisecond normal RTT therefore describes this environment and should not be extrapolated to a physical enterprise deployment.
-
-FlowSense estimates network utilization using existing PacketIn and FlowRemoved control messages~\cite{yu2013}. NetGuardian instead polls flow and port statistics periodically, giving explicit sample boundaries for CSV output and threshold evaluation. This choice introduces measurement traffic and incomplete-response handling. Its purpose is to make the course experiments inspectable, not to establish a performance advantage over passive monitoring.
-
-The Ryu interfaces expose FlowMod, statistics requests, Barrier messages, and their associated events~\cite{ryu}. These mechanisms permit packet-driven decisions and asynchronous switch confirmation within one controller. NetGuardian uses a fixed interpretable threshold rather than a trained classifier. The experiments establish behavior for selected connection rates; they do not estimate general detection accuracy, false-positive rates, or resistance to distributed low-rate attacks.
-
-\section{System Design}
-\subsection{Enterprise Topology and Module Interaction}
-Figure~\ref{fig:topology} shows the deployed network. Switches form the chain $s1$--$s2$--$s3$, with eight access links and one remote Ryu controller. Hosts $h1$--$h2$ are administrators, $h3$--$h4$ staff, $h5$ engineering, $h6$ a guest, $h7$ the protected server, and $h8$ the security test source. All addresses use the specified /16 prefix. Although the host addresses contain different third octets, communication is bridged within this prefix; the experiment does not implement inter-subnet routing.
-
-\begin{figure}[t]
-\centering\includegraphics[width=\columnwidth]{topology.pdf}
-\caption{Enterprise topology. Solid lines are data links; dashed lines are OpenFlow control connections. The protected server is $h7$ and the controlled test source is $h8$.}
-\label{fig:topology}
-\end{figure}
-
-\texttt{topology.py} creates hosts, links, and OpenFlow~1.3 switches. \texttt{controller.py} handles forwarding, policy, detection, and mitigation. \texttt{monitoring.py} owns the only periodic polling loop and publishes complete samples to the controller. \texttt{traffic\_generator.py} creates traffic inside host namespaces, while \texttt{experiment.py} orchestrates acceptance tests and repeated measurements. Shared configuration prevents the address table, priorities, thresholds, and timeouts from diverging across these modules.
-
-\subsection{Forwarding and Policy Precedence}
-The controller maintains a separate MAC-to-port mapping for each datapath. On Packet\_In, it learns the source address on the ingress port. An unknown destination is flooded; a known destination produces a learned forwarding entry and a PacketOut for the current packet. TCP forwarding matches include transport ports, preserving visibility of distinct new connections rather than hiding them behind a broad MAC-only rule.
-
-The guest restriction matches IPv4 source $10.0.3.31$ and server destination $10.0.3.40$. It drops the current packet and installs an empty-action rule. The restriction is directional: $h6$ may still reach a non-protected host. Table~\ref{tab:rules} summarizes precedence and expiration. A persistent table-miss entry keeps new traffic visible after learned entries expire. The mitigation rule has a hard timeout so continued malicious traffic cannot extend its lifetime merely by matching it.
-
-\begin{table}[t]
-\caption{Rule Precedence and Expiration}
-\label{tab:rules}\centering\small
-\begin{tabular}{@{}lcl@{}}\toprule
-Rule & Priority & Timeout behavior\\\midrule
-Table-miss to controller & 0 & Persistent\\
-Learned forwarding & 10 & 5 s idle\\
-Guest $h6\rightarrow h7$ DROP & 30 & 5 s idle\\
-Detected source $\rightarrow h7$ DROP & 40 & 30 s hard\\\bottomrule
-\end{tabular}
-\end{table}
-
-\subsection{Statistics-Assisted Connection Detection}
-A candidate TCP flow is identified by
-\begin{equation}
-f=(IP_s,IP_d,port_s,port_d,protocol).
-\end{equation}
-Only SYN packets without ACK, destined for $h7$, are considered. Responses from $h7$ and traffic already rejected by the guest policy are excluded. The controller deduplicates each tuple across switches and repeated observations within the retention period. Each observation retains its arrival time and the datapaths that observed it.
-
-For a complete sample window $k$, a candidate must have a matching forwarding tuple or advancing ingress receive counters on an observing switch. The latter is supporting activity evidence, not a per-packet proof: unrelated ingress traffic can also advance the counter. Confirmed distinct candidates are grouped by source, and the rate is
-\begin{equation}
-r_{s,k}=N_{s,k}/\Delta t_k,\qquad r_{s,k}>\theta,
-\label{eq:rate}
-\end{equation}
-where $N_{s,k}$ is the count for source $s$, $\Delta t_k$ is the actual monotonic polling interval, and $\theta=20$ new flows/s. The nominal interval is 2 s. This avoids assuming that scheduling always produces exactly two-second windows.
-
-\begin{figure}[t]
-\centering\includegraphics[width=\columnwidth]{workflow.pdf}
-\caption{Detection and mitigation workflow. Packet identity and complete statistics are combined before thresholding. Barrier confirmation and data-plane reachability are checked separately.}
-\label{fig:workflow}
-\end{figure}
-
-\subsection{Mitigation, Confirmation, and Recovery}
-When the rate exceeds the threshold, the controller records the source, timestamp, measured rate, and threshold. It installs priority-40 rules matching the detected source and $h7$ on all connected switches. The match covers IPv4 communication for that source-destination pair, including the ICMP probes used to verify blocking; it does not affect other source hosts. Figure~\ref{fig:workflow} shows the sequence.
-
-FlowMod transmission alone is not reported as successful mitigation. The controller follows each modification with a Barrier request and waits for replies from all three switches. A corresponding OpenFlow error or a confirmation timeout marks the operation as failed. Confirmation time includes controller handling and message delivery as well as preceding switch processing. It is therefore a control-plane completion measurement, not a direct timestamp of the first dropped packet. Separate probes establish blocking and legitimate reachability. A 30 s hard timeout removes the block automatically; a subsequent probe verifies restored connectivity.
-
-\section{Implementation}
-\subsection{Environment and Deployment}
-The current measurements were collected on an Ubuntu Server 24.04.5 LTS ARM virtual machine managed by Lima on an Apple Silicon host. The VM has two virtual CPUs and 4 GiB RAM. The software stack comprises Python~3.12.3, Mininet~2.3.0, Open vSwitch~3.3.9, Ryu~4.34, OpenFlow~1.3, and matplotlib~3.6.3. The implementation adapts the supplied laboratory programs and extends the previous v0.2.0 release~\cite{release}. Measurements refer to the refactored working-tree source snapshot, whose per-file hashes are archived with the experiments. The module-provided \texttt{CSI201-Default.ova} was unavailable, so compatibility with that required submission environment is not yet demonstrated.
-
-The explicit Mininet construction follows the fixed-address laboratory topology example. Host IP and MAC addresses are assigned while constructing the topology, and OpenFlow~1.3 is configured before switch startup. Deployment waits until every switch is connected and has its table-miss rule. This prevents an early probe from measuring controller initialization instead of network behavior. On failure, the topology and registered child processes are stopped.
-
-Learning, five-tuple forwarding, threshold logic, temporary rules and Barrier handling reuse the laboratory controller examples. IPv4 policy follows the laboratory denied-pair pattern. Monitoring reuses the laboratory xid, multipart and port-counter handling; complete cross-switch samples, direction filtering and experiment isolation are extensions. The controller and monitor are loaded together through \texttt{ryu-manager}. A shared event definition in \texttt{sdn\_events.py} carries completed samples between applications; \texttt{common.py} provides parameter validation, process handling, and evidence helpers. \texttt{tcp\_tools.py} implements standard-library TCP server/client/test tools. \texttt{plotting.py} reads archived CSV without importing Ryu, allowing plotting outside the controller environment.
-
-\subsection{Traffic Generation and Parameter Semantics}
-The traffic generator supports configurable source, destination, duration, rate, and TCP port. A destination can be a known host name or its configured IP address. The listener starts on the selected host rather than always on $h7$. Invalid, non-positive, or non-finite parameters produce failure status; child-process errors are propagated to the experiment runner.
-
-ICMP is scheduled in packets/s. Both normal and high-rate TCP use the laboratory short-connection sequence: create a socket, connect, send a 16-byte message, and close. Their rate parameter is connection attempts/s; normal TCP defaults to 5 attempts/s and the evaluation attack to 80 attempts/s. Monotonic pacing, finite-positive input checks and bounded socket operations extend the example. A JSON result distinguishes attempted connections, successful payload sends, bytes, actual duration and observed attempts/s. Requested rate is an upper scheduling target rather than a guarantee, particularly after DROP rules cause timeouts. ACKs and retransmissions are not additional application attempts.
-
-\subsection{Correlated Statistics and CSV Recording}
-The monitor issues flow and port requests together. Pending replies are keyed by datapath and transaction ID, and multipart fragments are assembled until their final reply. Duplicate finals, stale replies, and another application's requests cannot complete a sample. All expected flow and port responses are required before rows are written and a detection event is emitted. A 1.5 s statistics timeout discards incomplete samples rather than representing them as normal zero traffic.
-
-The main CSV retains one row per switch and complete sample. A separate per-port CSV follows the laboratory RX+TX packet-rate and throughput calculations; those rates are distinct from the RX byte-volume graph. Each switch row records time, datapath, active entries, packet/byte counters, mean entry duration, port counters, interval deltas, sample ID, session ID, and actual interval duration. Port statistics include physical ports and exclude reserved/local ports. Flow counts exclude the table-miss entry. The graph of traffic volume uses per-interval RX byte deltas rather than accumulated byte counters from currently surviving rules: idle expiration would otherwise make an apparent traffic total decrease.
-
-Two measurement quantities must remain distinct. Summing non-table-miss entries over switches measures table occupancy, not unique connections. Summing ingress bytes measures network port workload; the same payload traversing multiple switches can be counted more than once. These definitions are preserved in graph axes, table headings, and result interpretation.
-
-\subsection{Timing, Isolation, and Failure Handling}
-Attack start and alert time use a common monotonic clock within the VM. The traffic process writes its start marker before the controller alert is selected, and security records retain both human-readable time and monotonic values. Mitigation status is accepted only when all three expected datapaths confirm their preceding modifications. The runner rejects missing, negative, or non-finite results instead of inserting a misleading average.
-
-Each quantitative run builds a new topology, verifies a new controller session, and warms up connectivity before RTT measurement. Afterward it stops the topology and verifies that datapaths, pending observations, remembered tuples, and mitigation state have cleared. The external controller process remains alive across runs; these are independent network-state resets rather than controller cold starts. Each run archives source hashes, raw CSV, attack output, metrics, and reset status. A failed run retains its failure metadata and prevents publication of a complete five-run summary.
-
-\section{Testing and Results}
-\subsection{Functional Verification and Evidence Scope}
-Topology-only testing uses the basic learning controller before the project policy is enabled. The recorded topology test verifies all specified addresses, ten data links, three controller connections, and OpenFlow~1.3 forwarding. All 56 directed host-pair probes pass. Under the project controller, guest-to-server failures are expected policy outcomes and must not be interpreted as a broken topology.
-
-Table~\ref{tab:functional} summarizes recorded functional outcomes. The final refactor regression contains \ValidationChecks{} passing acceptance checks, including controlled events, real CLI/network scenarios and five-run integration. They are checks of specified behavior, not a detection-accuracy estimate. A previous batch exposed a missing traffic-entry import; its failure record was retained and the corrected source was tested in a fresh batch. Clean \texttt{nodes}, \texttt{net}, and \texttt{dump} presentation outputs and selected controller/flow-table excerpts still need to be assembled into the submission evidence. The table is a summary of recorded behavior, not a replacement for those required outputs.
-
-\begin{table}[t]
-\caption{Representative Recorded Functional Outcomes}
-\label{tab:functional}\centering\small
-\begin{tabular}{@{}p{.29\columnwidth}p{.64\columnwidth}@{}}\toprule
-Requirement & Recorded observation\\\midrule
-Deployment & All 56 directed host-pair probes pass with basic controller.\\
-Access policy & $h1$--$h5\rightarrow h7$ allowed; $h6\rightarrow h7$ denied; $h6\rightarrow h1$ allowed.\\
-Rule lifecycle & 5 s idle rules expire; persistent table-miss remains.\\
-Traffic / monitor & ICMP, TCP, and connection tests run; all three switches produce CSV statistics.\\
-Below threshold & $h8$ at 1 and 12 attempts/s produces no alert.\\
-Above threshold & 50 attempts/s triggers an alert and priority-40 DROP.\\
-Selective response & $h8\rightarrow h7$ has zero received probes; $h1\rightarrow h7$ stays reachable.\\
-Recovery & $h8\rightarrow h7$ succeeds after the 30 s mitigation timeout.\\\bottomrule
-\end{tabular}
-\end{table}
-
-Policy checks inspect actual rule matches and actions rather than searching for any occurrence of ``drop.'' A representative recorded rule has priority~30, source $10.0.3.31$, destination $10.0.3.40$, idle timeout~5, and no forwarding action. The security check similarly requires priority~40 and the test source $10.0.3.99$. During mitigation, three probes from $h8$ receive no replies while the legitimate $h1$ probes succeed. In a mixed test, a concurrent legitimate TCP client completes \MixedConnections{} short connections and sends \MixedBytes{} bytes over 8 s at 5 attempts/s without a traceback, complementing the ICMP reachability check.
-
-\subsection{Threshold Choice and Normal/High-Rate Behavior}
-The 2 s interval bounds polling frequency while making a sustained high connection rate visible within a short experiment. At a strict threshold of 20 new flows/s, a controlled exact 2 s sample containing 40 distinct flows does not trigger, while 41 does. Real windows use their actual duration. Separate 1 and 12 attempts/s tests produce no alert; the 50 attempts/s test records approximately \ObservedHighRate{} confirmed new flows/s and triggers mitigation. The chosen threshold separates these specified test regimes. It is not calibrated against an enterprise workload distribution, so bursty legitimate connection creation could exceed it.
-
-\begin{figure}[t]
-\centering\includegraphics[width=\columnwidth]{monitoring.pdf}
-\caption{Active entries and physical-port RX byte deltas: normal TCP (5 attempts/s, 4 s, port 5002) and high-rate/recovery (50 attempts/s). Each scenario has its own first-sample time origin; the dotted line marks the high-rate alert. These are workload observations, not an equal-load throughput benchmark.}
-\label{fig:monitoring}
-\end{figure}
-
-Figure~\ref{fig:monitoring} uses archived per-scenario CSV rather than concatenating unrelated runs into one timeline. Both normal and high-rate TCP create distinct short connections; the higher attempt rate creates more tuples and short-lived forwarding entries before mitigation. The comparison therefore concerns connection-creation rates, not persistent versus short-connection traffic. Blocking stops delivery to $h7$, but the attack source can continue sending into a switch. Consequently, nonzero ingress volume during mitigation does not imply that traffic reached the protected server. Flow occupancy also need not fall immediately: learned rules remain until idle expiration, and DROP entries themselves count as active entries.
-
-The first main-CSV sample of each session uses an initial zero counter baseline, so its byte delta covers startup activity and may have a shorter interval. Later samples are approximately 2 s apart. The plot shows bytes per actual sample interval, not a normalized bandwidth estimate. Differences in start time, background probes, and scenario duration prevent treating the two curves as a controlled throughput comparison.
-
-\subsection{Five-Run Performance Evaluation}
-One integrated functional execution verifies Tasks~1--4, including full timeout recovery. The subsequent five quantitative runs use 80 connection attempts/s and a configured 5 s traffic duration, with metrics selected when mitigation is confirmed. The generator is allowed to finish its configured duration before cleanup; five full recovery waits are not claimed. Each run uses the same threshold and nominal monitoring interval, but a fresh topology session. Recorded session IDs are 2, 3, 4, 5, and 6, with cleared reset state after every run.
-
-Normal RTT is the mean reported by ten successful $h1\rightarrow h7$ ping probes at 0.1 s spacing, after a separate warm-up. Active flows are the maximum sum of non-table-miss entries observed by repeated flow dumps during the attack-to-confirmation measurement loop. This polling-based peak can miss a shorter intervening maximum; it is not the flow count at an arbitrary CSV timestamp. Detection delay is attack-process start to alert generation. Mitigation response is alert to all three Barrier replies, with actual blocking checked separately. Table~\ref{tab:performance} reports these four quantities. The last column converts the original seconds to milliseconds without changing the detection column's units.
-
-\begin{table}[t]
-\caption{Five Independently Reset Network Runs}
-\label{tab:performance}\centering\small
-\input{data/results_table.tex}
-\end{table}
-
-RTT ranges from \MinRTT{} to \MaxRTT{} ms, with mean \MeanRTT{} ms. It is collected during normal operation, so it is not a direct measure of latency under attack. Observed peak occupancy ranges from \MinFlows{} to \MaxFlows{} entries, with mean \MeanFlows{}. The runs that alert in the first partial window peak at 103 entries, while those that require a second window reach 409--413. Connection timing relative to monitoring windows therefore influences both detection delay and table occupancy; the polling-based peak also depends on dump timing and rule lifetimes.
-
-Detection ranges from \MinDetection{} to \MaxDetection{} s, with mean \MeanDetection{} s. The controller log explains the two groups: runs 1, 2 and 4 first observe 38, 37 and 39 new tuples in partial windows, below the strict threshold, then detect 160 in the next window. Runs 3 and 5 observe 44 in their first partial window and alert immediately. Thus the independently timed attack start and polling-window phase determine whether another interval is required; these delays are not individual SYN processing times. Mitigation confirmation ranges from \MinMitigation{} to \MaxMitigation{} ms, averaging \MeanMitigation{} ms. Its larger relative variation is plausible for a short VM-local asynchronous operation, but the present experiment does not isolate the scheduling, message, and switch-processing contributions. Five runs support a descriptive comparison, not a broad statistical guarantee.
-
-\subsection{Limitations and Submission Completion}
-The experiment uses one small linear topology and a controlled connection-creation source. It does not cover distributed attacks, source spoofing, IPv6, adversarial rate shaping, or a validated false-positive workload. The ingress-counter corroboration fallback is coarse, and incomplete samples can delay a decision. A tuple retained in the deduplication cache may suppress rapid reuse of that same tuple. These are meaningful boundaries of the implemented mechanism.
-
-The current artifacts support the measured claims, but submission completion requires the specified readable CLI/log evidence, confirmed author metadata and contribution percentages, and execution in the module-provided Ubuntu image. The local ARM results cannot establish school-image compatibility. Those checks may change the implementation or measurements; any resulting report revision must retain the corresponding code version and raw evidence rather than silently reusing this table for a different baseline.
-
-\section{Conclusion}
-NetGuardian integrates programmable deployment, learned forwarding, a directional guest policy, correlated monitoring, per-source new-connection detection, and temporary mitigation. Functional checks show selective blocking and recovery while authorized communication remains available. Five independently reset network runs give mean detection delay of \MeanDetection{} s and mean control-plane mitigation confirmation of \MeanMitigation{} ms on the local Ubuntu ARM testbed. Careful definitions distinguish flow-table occupancy from connections and switch-port workload from unique payload. Further work should validate the supplied school environment, complete the required presentation evidence, characterize legitimate connection bursts, and test additional traffic patterns before broader security claims are made.
-
+\input{design}
+\input{implementation}
+\input{evaluation}
+\newpage
 \section*{Acknowledgment}
-This review draft awaits the team's confirmed member names, student IDs, and individual contribution percentages. No contribution allocation is inferred. This paragraph and the draft author block must be replaced before submission.
-
+\begingroup\small\def\member#1#2#3{\noindent #1 (#2): #3\par}\members\endgroup
+\smallskip
+OpenAI Codex~\cite{codex} assisted with code changes, debugging, test execution, data checks, report drafting, editing and figure preparation. The plots use recorded switch statistics.
 \bibliographystyle{IEEEtran}
 \bibliography{references}
 \end{document}
+
+% Body fonts follow the selected engine.

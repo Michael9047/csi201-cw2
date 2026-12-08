@@ -1,0 +1,22 @@
+\begin{tikzpicture}[x=1mm,y=1mm,font=\rmfamily\small,
+ b/.style={draw=ink,rounded corners=2pt,align=center,inner sep=4pt,minimum height=13mm},
+ a/.style={-{Stealth[length=2mm]},draw=ink,semithick},
+ l/.style={font=\rmfamily\footnotesize,fill=white,inner sep=1.5pt},
+ h/.style={b,fill=mist,minimum width=47mm}]
+\node[h] (top) at (-59,0) {\textbf{topology.py}\\Build hosts, links and switches};
+\node[b,fill=navy,text=white,minimum width=51mm] (run) at (0,0) {\textbf{experiment.py}\\Orchestrate runs and collect metrics};
+\node[h] (gen) at (59,0) {\textbf{traffic\_generator.py}\\Run clients in host namespaces};
+\draw[a] (run)--(top);\draw[a] (run)--(gen);
+\node[b,fill=sky!24,minimum width=165mm,minimum height=10mm] (net) at (0,-22) {\textbf{Mininet data plane}\qquad h1--h8 \quad / \quad Open vSwitch s1--s3};
+\draw[a] (top.south)--(-59,-17);\draw[a] (gen.south)--(59,-17);
+\draw[a,<->] (run.south)--node[l]{probes and connectivity}(net.north);
+\node[h,fill=lav!32,minimum width=60mm] (ctrl) at (-52,-51) {\textbf{controller.py}\\Learn ports, enforce policy, count new flows};
+\node[h,fill=sky!32,minimum width=60mm] (mon) at (52,-51) {\textbf{monitoring.py}\\Join flow and port replies by switch and request};
+\draw[a] (-68,-27)--node[l]{Packet\_In}(-68,-44.5);
+\draw[a] (-36,-44.5)--node[l]{rule updates}(-36,-27);
+\draw[a] (36,-44.5)--node[l]{polls}(36,-27);
+\draw[a] (68,-27)--node[l]{replies}(68,-44.5);
+\draw[a,violet] (mon.west)--node[l,align=center,text=violet]{complete sample\\per interval}(ctrl.east);
+\draw[a] (ctrl.south)--++(0,-7) node[below,text=black]{\textrm{security\_events.csv}};
+\draw[a] (mon.south)--++(0,-7) node[below,text=black]{\textrm{monitoring.csv}};
+\end{tikzpicture}

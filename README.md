@@ -4,6 +4,12 @@ Python 3、Mininet、Open vSwitch / OpenFlow 1.3 与 Ryu 实现的企业 SDN 管
 
 `v0.1.0` 是全量审核前的原始基线；`v0.2.0` 修复了审核中发现的检测归因、重复统计、测量时机、流量参数和失败判定问题。历史问题见 [v0.1.0 审核报告](REVIEW_NOTES_20261204.md)，修复与验证记录见 [修复说明](FIXES_20261204.md)。
 
+## 报告协作
+
+[下载 Overleaf 导入包](https://raw.githubusercontent.com/Michael9047/csi201-cw2/main/NetGuardian_Overleaf.zip) · [第五节 Testing and Results](paper/evaluation.tex) · [截图位置](paper/screenshots/README.txt)
+
+这是与 12 月 6 日代码配套的工作稿。ZIP 是本次上传的快照，后续修改以 paper 目录为准。请在组内共享的 Overleaf 项目中填写个人信息。当前仓库公开，请勿在此提交姓名、学号或私人截图。
+
 ## 实现
 
 | 文件 | 作用 |
@@ -21,7 +27,7 @@ Python 3、Mininet、Open vSwitch / OpenFlow 1.3 与 Ryu 实现的企业 SDN 管
 
 当前版本沿用[课堂代码](CLASSROOM_CODE_SOURCES.md)。12 月 5 日的测试记录描述历史版本。新版普通 TCP 要求每次发送成功，五轮都验证自然恢复。详见[正式复跑与报告更新](HANDOFF.md)。
 
-`SHA256SUMS.txt` 对应 Codes 的十个 Python 文件。本次只更新代码和验收说明。仓库 paper 仍是旧稿，数据不适用于新版。请使用组内新版 Overleaf 源码。保留原始日志供组内核查。
+`SHA256SUMS.txt` 对应 Codes 的十个 Python 文件。新版报告的可编辑源码在 [paper](paper/README.md)。保留原始日志供组内核查。
 
 ## 运行
 

@@ -1,0 +1,37 @@
+\section{Implementation}
+\subsection{Deployment and configuration}
+\TestEnvironment{} The switches negotiated OpenFlow 1.3 with the local Ryu endpoint at 127.0.0.1 on TCP port 6633.
+
+We adapted the laboratory topology, learning switch, traffic loop and statistics handlers~\cite{labs}. Our extensions link each decision to a complete sample, check confirmations across switches and preserve evidence for independent trials.
+
+The Mininet builder in \file{topology.py} assigns each address explicitly from \file{config.py}. The same configuration supplies both applications with the protected address, rule priorities and timers. A switch can connect before its first rule is ready. To prevent the first probe from racing controller setup, the builder waits for both a live connection and a table-miss entry on every bridge.
+
+\subsection{Preserving visibility after learning}
+The handler in \file{controller.py} logs the learned port and datapath. For a known path, a FlowMod sets up subsequent forwarding. A PacketOut carries the triggering frame or references its switch buffer. Including both transport ports in TCP matches ensures that a fresh client port creates a new match on an already learned path. This increases occupancy during bursts.
+
+\subsection{Generating comparable workloads}
+The driver in \file{traffic\_generator.py} selects the source and destination namespaces, duration, rate and TCP destination port. It accepts a host name or a configured destination address. The TCP listener and clients in \file{tcp\_tools.py} use Python sockets. Table~\ref{loads} gives the unit of the rate argument for each mode. Both TCP modes open a socket, send a 16-byte payload and close it. The JSON record distinguishes attempts, successful local sends and bytes accepted by the socket.
+
+\begin{table}[t]\caption{What the traffic generator schedules}\label{loads}\centering
+\small\begin{tabularx}{\linewidth}{@{}lX@{}}\toprule
+Mode & Unit of the requested rate\\\midrule
+ICMP & Echo requests per second to the selected host.\\
+Normal TCP & Connection attempts per second. Every attempted send must succeed. The default is five per second.\\
+High-rate TCP & The same unit. Attempts can fail after the block. We check the rule and reachability separately.\\\bottomrule
+\end{tabularx}\end{table}
+
+\subsection{Joining asynchronous statistics}
+Flow and port replies can arrive out of order. A large flow table can also span several replies. Counting the first fragment would make a busy switch appear underloaded just when the detector needs an accurate sample.
+
+The polling loop in \file{monitoring.py} records the datapath and transaction ID of every request. It appends fragments until the switch clears the multipart continuation flag. Only when both reply types are complete for every participating switch does the monitor publish the event defined in \file{sdn\_events.py}. A late or duplicate reply cannot complete a later cycle. An incomplete cycle expires after 1.5~s and contributes no row or decision.
+
+Each row of \file{monitoring.csv} identifies the timestamp, session, sample, interval length and datapath. For active entries it records the count, total packets, total bytes and mean rule age. For physical ports it records receive and transmit counters and interval changes. The plotting module, \file{plotting.py}, groups simultaneous switch records and separates sessions when reading archived files.
+
+The companion \file{port\_monitoring.csv} records individual ports. Its packet and bit rates combine both directions. Figure~\ref{curves} uses received bytes per interval from the switch file.
+
+Idle expiry removes flow counters. Physical port counters survive expiry, but each hop can count the same frame. A byte crossing all three switches may contribute three times to their combined volume.
+
+\subsection{Event timing and experiment isolation}
+A wall-clock timestamp makes an alert easy to locate in the log. Interval calculations use a monotonic clock shared by the experiment processes. The traffic process records its own start time, so time spent launching that process falls outside the detection interval. The security record preserves the alert time, confirmation time, sample identifier and responding switches.
+
+The driver in \file{experiment.py} accepts only a fresh event for the current source with all expected confirmations. An early alert can precede the end of the workload by several seconds. A fixed wait once terminated a valid 20~s test. The driver now waits for the remaining scheduled time plus a three-second allowance. The 20~s regression test then completed, including recovery. The helpers in \file{common.py} manage child processes, validate parameters and write run records. If a measurement is missing, the driver stops before computing the five-run mean.

@@ -1,0 +1,43 @@
+\usepackage{iftex}
+\ifPDFTeX
+ \usepackage[T1]{fontenc}
+ \usepackage{newtxtext,newtxmath}
+ \InputIfFileExists{localtimes.tex}{}{}
+\else
+ \usepackage{fontspec}
+ \usepackage{unicode-math}
+ \IfFileExists{fonts/times.ttf}{
+ \setmainfont{times.ttf}[Path=fonts/,BoldFont=timesbd.ttf,ItalicFont=timesi.ttf,BoldItalicFont=timesbi.ttf]
+ }{\IfFontExistsTF{Times New Roman}{\setmainfont{Times New Roman}}{\setmainfont{texgyretermes-regular.otf}[BoldFont=texgyretermes-bold.otf,ItalicFont=texgyretermes-italic.otf,BoldItalicFont=texgyretermes-bolditalic.otf]}}
+ \setmathfont{texgyretermes-math.otf}
+\fi
+\renewcommand{\familydefault}{\rmdefault}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\definecolor{ink}{HTML}{0B132B}
+\definecolor{navy}{HTML}{1E3A6E}
+\definecolor{blue}{HTML}{4C7BBF}
+\definecolor{sky}{HTML}{9EC1E6}
+\definecolor{lav}{HTML}{C9A6E3}
+\definecolor{violet}{HTML}{8E56B7}
+\definecolor{gold}{HTML}{FFB347}
+\definecolor{mist}{HTML}{F3F6FB}
+\colorlet{sea}{navy}\colorlet{rust}{violet}
+\newcommand{\shot}[3]{%
+\begin{minipage}[c][#2][c]{\linewidth}\centering
+\IfFileExists{screenshots/#1.pdf}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.pdf}}{%
+\IfFileExists{screenshots/#1.png}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.png}}{%
+\IfFileExists{screenshots/#1.jpg}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.jpg}}{%
+\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{.45pt}%
+\fcolorbox{sky}{mist}{\parbox[c][\dimexpr#2-1pt\relax][c]{\dimexpr\linewidth-1pt\relax}{\centering
+{\color{navy}\bfseries #3}\par\smallskip{\footnotesize\color{ink}screenshots/#1.png}}}}}}
+\end{minipage}}
+
+% Primitive input leaves no wrapper tokens between table rows and booktabs rules.
+\makeatletter
+\newcommand{\tablerows}[1]{\@@input #1.tex }
+\makeatother
+
+\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
+\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\dbltextfloatsep}{12pt plus 2pt minus 2pt}

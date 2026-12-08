@@ -1,0 +1,68 @@
+\begin{abstract}
+A guest restriction and a temporary response to rapid connection attempts must coexist with ordinary Ethernet forwarding. NetGuardian uses Ryu to enforce both policies on three OpenFlow switches. The controller counts distinct TCP initiations per client, checks switch statistics and installs a timed rule for the affected server. In the test network, the guest retained access to another host. During mitigation, the administrator reached the server and the restricted client regained access after expiry. Across five fresh topologies, the mean delay to detection was \MeanDetection{}~s. The final switch confirmation followed the alert by \MeanMitigation{}~ms on average. The sampling interval therefore deserves particular attention when reducing response time.
+\end{abstract}
+\begin{IEEEkeywords}
+software-defined networking, OpenFlow, traffic monitoring, access control
+\end{IEEEkeywords}
+
+\section{Introduction}
+Software-defined networking (SDN) lets a controller update policy across switches while each switch forwards matching packets locally. In Fig.~\ref{net}, the guest, test client and server share s3. Blocking its uplink would miss local traffic. Disabling a client's port would also remove access to permitted destinations.
+
+NetGuardian applies two restrictions to server h7. Guest h6 always lacks access. A second client loses access temporarily if it opens connections unusually quickly. Both restrictions must coexist with learned forwarding. Once a switch learns a path, later packets may never reach the controller. The challenge is to keep new connections visible without processing every packet centrally.
+
+\begin{figure}[!b]\centering\input{figures/network}
+\caption{The enterprise network. An administrator on h1 reaches h7 through all three switches. The test client h8 reaches the same server locally through s3.}\label{net}
+\end{figure}
+
+\section{Related Work}
+OpenFlow lets a controller assign actions to packet matches and leave subsequent forwarding to switches~\cite{mckeown2008,ofspec}. Match granularity matters here. A rule covering all TCP traffic between two hosts saves table space, but a later connection between them can reuse that rule. NetGuardian includes transport ports in learned TCP matches. This preserves the signal needed for detection at the cost of more entries during a burst.
+
+Mininet runs host processes and switches on a shared machine~\cite{lantz2010}. Rebuilding the topology gives each trial fresh tables and fixed host assignments, although scheduling still affects timing.
+
+FlowSense infers utilisation from control messages that switches already send~\cite{yu2013}. Our detector needs a decision opportunity while connections are still active. Periodic polling supplies one even when no rule has expired. The cost is a pair of requests per switch on each poll and a wait for the replies.
+
+Braga, Mota and Passito used OpenFlow traffic statistics to detect flooding~\cite{braga}. Our policy requires attribution to an individual client. A count per source gives the controller both a decision variable and the address to restrict. The event log records the measured rate alongside the threshold so that a decision can be checked against its sampling interval.
+
+\begin{figure*}[t]\centering\input{figures/architecture}
+\caption{Module interactions in one experiment. The two lower modules run under Ryu. The monitor publishes one completed sample to the controller. The experiment driver writes the four performance measures to \file{results.csv}.}\label{arch}
+\end{figure*}
+\section{System Design}
+\subsection{Addressing and control}
+All hosts use the prefix 10.0.0.0/16. Their third address octet groups hosts by location. They resolve neighbours with ARP and exchange Ethernet frames across the switch chain. The controller inspects IPv4 addresses to apply the access policy within this bridged network.
+
+In Fig.~\ref{arch}, Packet\_In supplies packet identity and ingress location. Switch counters also cover traffic that matched installed rules. One monitor feeds the CSV writer and the detector. Session and sample identifiers link each alert to its switch records.
+
+\subsection{Learning and precedence}
+Each switch has its own MAC-to-port map. For an incoming frame, the controller associates the source MAC with the ingress port on that switch. It checks the guest policy before choosing an output. A denied packet stops there. For permitted traffic, an unknown destination causes flooding. Once the destination is known, the controller installs a forwarding entry and sends the current frame through the learned port.
+
+Table~\ref{rules} shows which action wins when matches overlap. A guest denial expires after five idle seconds. The policy persists in the controller, which applies it again on the next matching packet. A temporary restriction has a hard deadline so continued traffic cannot renew it. Expiry exposes the lower-priority rules automatically.
+
+\begin{table}[t]\caption{Switch actions in descending priority}\label{rules}\centering
+\small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}rlll@{}}\toprule
+Priority & Match & Action & Lifetime\\\midrule
+40 & Flagged source to h7 & Drop & 30 s hard\\
+30 & h6 to h7, IPv4 & Drop & 5 s idle\\
+10 & Learned path & Forward & 5 s idle\\
+0 & Table miss & Controller & Persistent\\\bottomrule
+\end{tabular*}\end{table}
+
+\subsection{Counting new connections}
+The detector considers an initial TCP SYN directed to h7 with ACK clear. This excludes the server's replies. It also excludes h6, whose access is already denied. Each candidate has a key
+\begin{equation}
+ f=(\mathrm{IP}_{src},\mathrm{IP}_{dst},p_{src},p_{dst},\mathrm{protocol}).
+\end{equation}
+The first observation fixes the arrival time. Further observations add switch identifiers to that record. A SYN seen at three switches thus counts once, as does a retransmission while the key remains in the cache. The controller prunes keys older than 60~s at a completed sample. Reuse of the same tuple within that period can therefore be missed.
+
+For each candidate in the interval, the controller checks the switches that saw it. A matching TCP entry corroborates the tuple. Alternatively, an increase in received packets on an observing switch also qualifies. The latter check establishes activity at that switch. Packet identity always comes from the original SYN.
+
+Let $N_{u,k}$ count distinct qualifying tuples for source $u$ in interval $k$. With successive monotonic poll times $t_{k-1}$ and $t_k$, the decision is
+\begin{equation}
+ r_{u,k}=\frac{N_{u,k}}{t_k-t_{k-1}},\qquad
+ \text{alert if }r_{u,k}>20\ \text{flows/s}.\label{rate}
+\end{equation}
+Using elapsed time keeps the threshold in flows per second when a poll runs late. At exactly two seconds, 40 new flows fall on the boundary and 41 exceed it.
+
+\subsection{Response and recovery}
+An alert records the time, source, rate and threshold. The controller asks each switch to drop IPv4 traffic from that source to h7. This scope covers the offending client's server traffic while preserving other clients' paths. It also makes ICMP a useful independent check of the restriction.
+
+After each rule update, the controller sends an OpenFlow Barrier request on the same channel~\cite{ofspec,ryu}. The last matching reply marks completion across all three switches. An error or a missing confirmation within three seconds prevents a successful status. Separate reachability probes test the effect of the rules during the block and after expiry.

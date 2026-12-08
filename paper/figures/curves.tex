@@ -1,0 +1,27 @@
+\begin{tikzpicture}
+\pgfplotsset{trace/.style={width=.975\linewidth,height=43mm,
+ ymin=0,axis lines=left,enlarge x limits=.035,axis line style={ink,thin,-},
+ tick align=outside,tick style={ink},tick label style={font=\footnotesize},
+ label style={font=\small},ymajorgrids,grid style={sky!38},
+ every axis plot/.append style={line width=.95pt,mark size=1.55pt}},
+ ordinary/.style={navy,mark=*,mark options={fill=blue}},
+ burst/.style={violet,mark=square*,mark options={fill=white,line width=.75pt}}}
+\begin{axis}[trace,name=top,ylabel={Active entries},xticklabels=\empty,
+ legend style={at={(.99,.97)},anchor=north east,draw=none,font=\footnotesize,cells={anchor=west},fill=white}]
+\addplot[ordinary] table[x=t,y=entries]{data/normal.dat};
+\addlegendentry{Normal TCP}
+\addplot[burst] table[x=t,y=entries]{data/high.dat};
+\addlegendentry{High rate and recovery}
+\coordinate (alertbase) at (axis cs:\AlertTime,0);
+\coordinate (axisupper) at (rel axis cs:0,1);
+\draw[gold!85!black,densely dashed,thick] (alertbase) -- (alertbase |- axisupper);
+\end{axis}
+\begin{axis}[trace,at={(top.south west)},anchor=north west,yshift=-5mm,
+ ylabel={Received kB per interval},xlabel={Time since first poll (s)}]
+\addplot[ordinary] table[x=t,y=kb]{data/normal.dat};
+\addplot[burst] table[x=t,y=kb]{data/high.dat};
+\coordinate (alertbase) at (axis cs:\AlertTime,0);
+\coordinate (axisupper) at (rel axis cs:0,1);
+\draw[gold!85!black,densely dashed,thick] (alertbase) -- (alertbase |- axisupper);
+\end{axis}
+\end{tikzpicture}
