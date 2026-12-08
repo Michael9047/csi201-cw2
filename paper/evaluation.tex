@@ -1,8 +1,8 @@
 \section{Testing and Results}
 \subsection{Deployment and access policy (Tasks 1 and 2)}
-With the laboratory learning switch, all 56 directed pairs exchanged probes (Fig.~\ref{deploy}). We verified Table~\ref{hosts}, eight access links and two inter-switch links. Each bridge connected to c0, reported OpenFlow13 and installed forwarding entries.
+The initial VirtualBox deployment comprised eight hosts and three switches. Before the access policy was enabled, all 56 directed host pairs exchanged probes (Fig.~\ref{deploy}). The switch inspection showed three live controller connections and OpenFlow 1.3 on every bridge. Table~\ref{hosts} lists the configured addresses.
 
-\begin{table}[t]\caption{Host assignments checked at deployment. All addresses use /16. The common MAC prefix is 00:00:00:00.}\label{hosts}\centering
+\begin{table}[t]\caption{Configured host assignments. All addresses use /16. The common MAC prefix is 00:00:00:00.}\label{hosts}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllll@{}}\toprule
 Host & Role & Bridge & IPv4 & MAC suffix\\\midrule
 h1 & Administrator & s1 & 10.0.1.11 & 01:11\\
@@ -15,19 +15,16 @@ h7 & Server & s3 & 10.0.3.40 & 03:20\\
 h8 & Test client & s3 & 10.0.3.99 & 03:99\\\bottomrule
 \end{tabular*}\end{table}
 
-With NetGuardian active (Fig.~\ref{policy}), all five authorised clients reached h7. Guest h6 could reach h1 across two links but could no longer reach the local server (Table~\ref{reach}).
+With the policy enabled, h1 reached the protected server h7. The guest h6 could still reach h1 but received no replies from h7 (Fig.~\ref{policy}). The two successful paths show that h6 could still send traffic and h7 could still reply to an authorised host.
 
-The policy test inspected s3 with \file{ovs-ofctl dump-flows}. Its priority-30 entry matched IPv4 source 10.0.3.31 and destination 10.0.3.40, with an empty action list and a five-second idle timeout. After seven idle seconds the tested priority-10 IPv4 forwarding entries for h1 had expired. The priority-zero controller action remained on all three switches, allowing learning to resume.
+The s3 table initially held the priority-30 guest DROP and priority-10 ICMP entries, each with a five-second idle timeout. Seven seconds later those entries had expired. The priority-zero table-miss action remained. The later dump also contained ARP entries, which explains why the table still contained dynamic rules.
 
-\begin{table}[t]\caption{Reachability before, during and after mitigation. Counts are received echoes out of three probes per source.}\label{reach}\centering
+\begin{table}[t]\caption{Access checks in the initial Ubuntu deployment. Each source sent three probes per destination.}\label{reach}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllr@{}}\toprule
-Condition & Source & Destination & Replies\\\midrule
-Standing policy & h1--h5 & h7 & 3/3 each\\
-Standing policy & h6 & h7 & 0/3\\
-Standing policy & h6 & h1 & 3/3\\\midrule
-Temporary block & h8 & h7 & 0/3\\
-Same block & h1 & h7 & 3/3\\
-After expiry & h8 & h7 & 3/3\\\bottomrule
+Policy & Source & Destination & Replies\\\midrule
+Allow & h1 & h7 & 3/3\\
+Deny & h6 & h7 & 0/3\\
+Allow & h6 & h1 & 3/3\\\bottomrule
 \end{tabular*}\end{table}
 
 \begin{figure}[t]\centering
@@ -40,84 +37,117 @@ After expiry & h8 & h7 & 3/3\\\bottomrule
 \caption{Policy verification. The controller associates a source MAC with a port on each switch. The probes distinguish permitted and denied paths. The two table reads show the five-second dynamic rules and the persistent table-miss action.}\label{policy}\end{figure}
 
 \subsection{Traffic and monitoring (Task 3)}
-Figure~\ref{traffic} records three workloads. The ICMP client on h2 received all five replies from h5. For the normal TCP test, h1 requested five connections per second to port 5002 on h7 for four seconds. It completed \NormalSuccess{} of \NormalAttempts{} sends, totalling \NormalBytes{} application bytes. The separate h8 test requested 50 attempts/s for six seconds. Timeouts during blocking reduced the achieved rate. Of \HighAttempts{} attempts, \HighSuccess{} completed a local send.
+The current generator opens a fresh TCP connection for each attempt. Its rate counts attempts per second. The normal test requests five attempts/s from h1 to h7 on port 5002 for four seconds. The high-rate test requests 50 attempts/s from h8 for six seconds. A blocked connection can time out and delay subsequent attempts. Figure~\ref{traffic} pairs the client counts with a complete switch sample and includes a separate ICMP check.
 
-Figure~\ref{curves} compares the two traces. The largest sampled table count was \NormalPeak{} in the normal trace and \HighPeak{} in the h8 trace. The normal path traverses three switches, whereas both endpoints of the h8 test attach to s3. Placement and rate therefore change together. The comparison illustrates the workload each switch handles, but cannot isolate the effect of rate alone.
+\ifverified
+The normal TCP client completed \NormalSuccess{} of \NormalAttempts{} sends, totalling \NormalBytes{} payload bytes. In the high-rate test, \HighSuccess{} of \HighAttempts{} attempts completed a local send.
+
+Figure~\ref{curves} compares the two traces. The largest sampled table count was \NormalPeak{} in the normal trace and \HighPeak{} in the h8 trace. \else
+Figure~\ref{curves} compares table occupancy with received volume. The two quantities can move in different directions when connections stop but their entries remain installed.
+\fi
+The normal path traverses three switches, whereas both endpoints of the h8 test attach to s3. Placement and rate therefore change together. The comparison illustrates the workload each switch handles, but cannot isolate the effect of rate alone.
 
 \begin{figure}[t]\centering
-\input{figures/curves}
+\ifverified\input{figures/curves}\else
+\fcolorbox{sky}{mist}{\parbox[c][35mm][c]{.93\linewidth}{\centering Active OpenFlow entries over time}}\par\smallskip
+\fcolorbox{sky}{mist}{\parbox[c][35mm][c]{.93\linewidth}{\centering Received bytes per interval over time}}
+\fi
 \caption{Network totals at complete polls. Circles mark normal TCP and squares mark the h8 test. The gold line identifies the sample that triggered the alert. Each trace starts at its first poll and ends at its last observation. The initial byte increment includes startup traffic.}\label{curves}
 \end{figure}
 \begin{table}[t]\caption{Switch statistics at the triggering sample. Counts of packets and bytes in active rules can fall when rules expire. The last row uses physical port counters.}\label{sample}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrr@{}}\toprule
-\tablerows{data/sample}
+\ifverified\tablerows{data/sample}\else
+Metric & s1 & s2 & s3\\\midrule
+Active entries & -- & -- & --\\
+Flow packets & -- & -- & --\\
+Flow bytes & -- & -- & --\\
+Mean entry age (s) & -- & -- & --\\
+Port RX packets & -- & -- & --\\
+Port RX bytes & -- & -- & --\\
+Port TX bytes & -- & -- & --\\
+Interval RX bytes & -- & -- & --\\\fi
 \bottomrule\end{tabular*}\end{table}
 
-Table~\ref{sample} shows how to read a point on the graph. Adding the last row gives \AlertVolume{}~kB at the triggering sample. This includes headers, acknowledgments and other traffic seen at the ports. The application byte count measures only the payload accepted by the sending sockets.
+Table~\ref{sample} shows how to read a point on the graph. Adding the last row gives the received volume\ifverified{} of \AlertVolume{}~kB\fi{} at the triggering sample. This includes headers, acknowledgments and other traffic seen at the ports. The application byte count measures only the payload accepted by the sending sockets.
 
 \begin{figure}[t]\centering
 \shot{05-traffic}{46mm}{ICMP, both TCP workloads and a complete CSV sample}
 \caption{Traffic generation and measurement. The client output identifies the endpoints, requested rate, attempts and successes. Matching sample identifiers link the three switch records.}\label{traffic}\end{figure}
 \subsection{Detection, selective blocking and recovery (Task 4)}
-We set the configurable threshold at 20 new flows/s. This leaves room above the lower test rates of 1 and 12 attempts/s while separating them from the 50-attempt/s test. Neither lower rate triggered an alert. The two-second interval gives a nominal resolution of 0.5 flows/s per additional tuple. It also lets the controller inspect a newly installed entry before a five-second idle timeout would normally remove it. Shorter intervals would increase polling frequency and reduce the wait for the next decision.
+We set the configurable threshold at 20 new flows/s. This leaves room above the lower test rates of 1 and 12 attempts/s while separating them from the 50-attempt/s test. \ifverified Neither lower rate triggered an alert.\fi The two-second interval gives a nominal resolution of 0.5 flows/s per additional tuple. It also lets the controller inspect a newly installed entry before a five-second idle timeout would normally remove it. Shorter intervals would increase polling frequency and reduce the wait for the next decision.
 
-In the interval that triggered Table~\ref{event}, h8 produced \AlertCount{} distinct qualifying tuples in \AlertInterval{}~s. Equation~(\ref{rate}) gives \AlertRate{} flows/s. A count of active entries would include older rules and both forwarding directions. It would also depend on how many switches each connection traverses. Counting initiations avoids those ambiguities.
+The alert record in Table~\ref{event} can be checked by joining its session and sample identifiers to the monitoring rows. \ifverified In that interval h8 produced \AlertCount{} qualifying tuples in \AlertInterval{}~s. Equation~(\ref{rate}) gives \AlertRate{} flows/s.\fi{} A count of active entries would include older rules and both forwarding directions. It would also depend on how many switches each connection traverses. Counting initiations avoids those ambiguities.
 
 \begin{table}[t]\caption{One alert from \file{security\_events.csv}, matched to Table~\ref{sample} by session and sample.}\label{event}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}ll@{}}\toprule
 Field & Recorded value\\\midrule
-Alert time & \AlertStamp{}\\
-Source & 10.0.3.99 (h8)\\
-Measured rate / threshold & \AlertRate{} / 20 flows/s\\
-Action & DROP to 10.0.3.40 (h7)\\
-Status & MITIGATED\\
-Confirmed datapaths & 1, 2, 3\\
-Alert to final reply & \AlertDelay{} ms\\\bottomrule
+Alert time & \ifverified\AlertStamp{}\else--\fi\\
+Source & \ifverified 10.0.3.99 (h8)\else--\fi\\
+Measured rate / threshold & \ifverified\AlertRate{}\else--\fi{} / 20 flows/s\\
+Action & \ifverified DROP to 10.0.3.40 (h7)\else--\fi\\
+Status & \ifverified MITIGATED\else--\fi\\
+Confirmed datapaths & \ifverified 1, 2, 3\else--\fi\\
+Alert to final reply & \ifverified\AlertDelay{} ms\else--\fi\\\bottomrule
 \end{tabular*}\end{table}
 
-The switch showed a priority-40 DROP for h8 to h7. Learned entries may remain while a higher priority rule prevents their use. We therefore probed both clients during the block and checked h8 again after expiry (Table~\ref{reach}). In a separate concurrent test, h1 completed all \MixedSuccess{} TCP sends. A legitimate client opening connections faster than the threshold could still trigger the same rule.
+The initial Ubuntu test showed a priority-40 DROP on s3 for h8 to h7. Learned entries may remain while a higher priority rule prevents their use. The functional test therefore checks h8 and h1 during the block and probes h8 again after expiry. \ifverified In the concurrent trial, h1 completed all \MixedSuccess{} TCP sends.\fi{} A legitimate client opening connections faster than the threshold could still trigger the same rule.
 Figure~\ref{security} pairs the controller decision with the switch action and the client observations.
 \begin{figure}[t]\centering
 \shot{06-alert}{33mm}{Low-rate sample, alert and security log}\par\smallskip
 \shot{07-recovery}{36mm}{Temporary rule, selective blocking and recovery}
-\caption{The low-rate interval leaves h8 connected. Above threshold, the controller logs the source and installs the priority-40 rule. During its lifetime h1 reaches h7 while h8 is blocked. The final probe shows h8 reaching h7 again.}\label{security}\end{figure}
+\caption{Checks for selective blocking. The upper panel pairs the low-rate sample with the alert and its log entry. The lower panel compares access from h1 and h8 during the priority-40 rule and tests h8 again after expiry.}\label{security}\end{figure}
 
 \subsection{Integration and independent trials (Task 5)}
-We ran the complete functional sequence once (Fig.~\ref{integration}). The same network session exercised access control, monitoring, low and high rates, selective blocking and recovery.
+The driver exercises access control, monitoring, low and high rates, selective blocking and recovery in one network session (Fig.~\ref{integration}). For each quantitative trial it rebuilds the topology while keeping Ryu active. It checks that the preceding session left no connected datapaths, pending observations, remembered tuples or mitigation state.
 
-For the quantitative evaluation, the driver rebuilt the topology five times. The Ryu process remained live. Between runs the driver checked that all datapaths had disconnected and that no pending observations, remembered tuples or mitigation state remained. Each run included a warm-up, a baseline RTT measurement, two seconds of normal TCP and a burst. We verified the restriction, waited for expiry and checked h8 again before tearing down that topology.
+Each trial includes a warm-up, a baseline RTT measurement, two seconds of normal TCP and a burst. The driver verifies selective blocking, waits for expiry and checks h8 again before tearing down the topology. A failed recovery invalidates the trial.
 
 \begin{figure}[t]\centering
 \shot{08-integration}{50mm}{Integrated checks and five completed runs}
 \caption{The driver checks connectivity, policy, monitoring, blocking and recovery in one session. The output lists the five runs and their averages.}\label{integration}\end{figure}
 \subsection{Measurement definitions}
-\emph{Normal RTT.} After warm-up, h1 sent ten echo requests to h7 at 0.1~s intervals. Each entry in the RTT column is the mean of those ten round trips before the connection test.
+\emph{Normal RTT.} After warm-up, h1 sends ten echo requests to h7 at 0.1~s intervals. Each entry in the RTT column is the mean of those ten round trips before the connection test.
 
-\emph{Active flows.} For each complete poll we summed non-table-miss entries across s1--s3. The reported peak is the largest sum from deployment through the first complete poll after recovery. This definition can be reproduced from each run's CSV. Sequential switch replies need not describe the same instant, and a peak between polls can go unseen.
+\emph{Active flows.} For each complete poll we sum non-table-miss entries across s1--s3. The reported peak is the largest sum from deployment through the first complete poll after recovery. This definition can be reproduced from each run's CSV. Sequential switch replies need not describe the same instant, and a peak between polls can go unseen.
 
-\emph{Detection and mitigation.} The quantitative test requested 80 attempts/s for five seconds. Detection spans the source start marker to the alert. Mitigation spans the alert to the last matching Barrier reply. This includes control channel delay. The probes in Table~\ref{reach} separately test the effect on traffic.
+\emph{Detection and mitigation.} The quantitative test requests 80 attempts/s for five seconds. Detection spans the source start marker to the alert. Mitigation spans the alert to the last matching Barrier reply. This includes control channel delay. The probes in Fig.~\ref{security} separately test the effect on traffic.
 
 \begin{table}[t]\caption{Five independent network runs. SD is the sample standard deviation across runs. Times use the units in each heading.}\label{perf}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrr@{}}\toprule
 Run & RTT & Peak active & Detection & Mitigation\\
  & (ms) & entries & (s) & (ms)\\\midrule
-\tablerows{data/results_table}
+\ifverified\tablerows{data/results_table}\else
+1 & -- & -- & -- & --\\
+2 & -- & -- & -- & --\\
+3 & -- & -- & -- & --\\
+4 & -- & -- & -- & --\\
+5 & -- & -- & -- & --\\\midrule
+Mean & -- & -- & -- & --\\
+SD & -- & -- & -- & --\\\fi
 \bottomrule\end{tabular*}\end{table}
 
 \subsection{Variation across runs}
-Table~\ref{perf} separates the wait for a decision from the time to confirm it. Detection ranged from \MinDetection{} to \MaxDetection{}~s. A burst may begin partway through a polling interval, but the denominator in (\ref{rate}) covers that entire interval. At 80 attempts/s, roughly half a second of uninterrupted arrivals is needed to exceed 40 tuples. If the first poll sees too few, the controller must wait for another complete sample. The triggering windows contained \FirstCount{} new tuples in run~1 and \LastCount{} in run~5. Both counts are below the 160 attempts scheduled in a full two seconds. This is consistent with a partial first window. Scheduling and reply timing can also affect the measured delay.
+Table~\ref{perf} separates the wait for a decision from the time to confirm it. \ifverified Detection ranged from \MinDetection{} to \MaxDetection{}~s.\fi{} A burst may begin partway through a polling interval, but the denominator in (\ref{rate}) covers that entire interval. At 80 attempts/s, roughly half a second of uninterrupted arrivals is needed to exceed 40 tuples. If the first poll sees too few, the controller must wait for another complete sample. Scheduling and reply timing can also affect the measured delay.
 
 \begin{table}[t]\caption{Linking each decision to the monitored peak. Poll IDs refer to the archived session. $N$ counts new h8 tuples. Entries count all active non-default rules across the three switches.}\label{windows}\centering
 \small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lrrrrr@{}}\toprule
 & \multicolumn{3}{c}{Alert} & \multicolumn{2}{c}{Observed peak}\\
 \cmidrule(lr){2-4}\cmidrule(l){5-6}
 Run & Poll & $N$ & Entries & Poll & Entries\\\midrule
-\tablerows{data/windows}
+\ifverified\tablerows{data/windows}\else
+1 & -- & -- & -- & -- & --\\
+2 & -- & -- & -- & -- & --\\
+3 & -- & -- & -- & -- & --\\
+4 & -- & -- & -- & -- & --\\
+5 & -- & -- & -- & -- & --\\\fi
 \bottomrule\end{tabular*}\end{table}
 
-Table~\ref{windows} shows why the observation period matters. In run~1, the alert came at poll~\FirstAlertPoll{} with \FirstAlertEntries{} entries. The maximum was \FirstPeak{} at poll~\FirstPeakPoll{}. In \LaterPeaks{} of five trials the first maximum occurred after the alert sample. Rules learned before detection can remain active for five idle seconds. The block itself also adds one entry per switch. Stopping the count at detection can therefore miss the maximum even when blocking works. The five peaks ranged from \MinPeak{} to \MaxPeak{} entries.
+Table~\ref{windows} distinguishes the alert sample from the first observed maximum. Rules learned before detection can remain active for five idle seconds. The block itself adds one entry per switch. Stopping the count at detection can therefore miss the maximum even when blocking works.
 
-Confirmation ranged from \MinMitigation{} to \MaxMitigation{}~ms. Even the slowest confirmation was shorter than the fastest detection. The baseline RTT ranged from \MinRTT{} to \MaxRTT{}~ms on a warm path before the burst. It cannot establish latency under load. Five trials on one machine describe this configuration and give limited information about rare delays.
+\ifverified
+The first maximum followed the alert sample in \LaterPeaks{} of the five trials. Peak counts ranged from \MinPeak{} to \MaxPeak{} entries. Confirmation took \MinMitigation{} to \MaxMitigation{}~ms. Baseline RTT ranged from \MinRTT{} to \MaxRTT{}~ms.
+\fi
+Baseline RTT describes a warm path before the burst. It cannot establish latency under load. Five trials on one machine give limited information about rare delays.
 
 \section{Conclusion}
-The guest restriction preserved access to an unprotected host. A second, temporary rule stopped h8 while h1 retained access to h7. All five trials verified recovery before resetting the network. Most of the measured delay elapsed before the alert. A useful next experiment would vary the polling interval and burst start time independently, measuring controller load as well as delay. Testing legitimate bursts on the same path would help quantify false alarms at different thresholds.
+In the initial deployment, h6 reached h1 but received no replies from h7. The switch table also showed a temporary rule targeting traffic from h8 to h7. \ifverified All five trials verified recovery before resetting the network.\fi{} The two timing measures separate the wait for a detection decision from the subsequent switch acknowledgments. A useful next experiment would vary the polling interval and burst start time independently, measuring controller load as well as delay. Testing legitimate bursts on the same path would help quantify false alarms at different thresholds.

@@ -91,4 +91,4 @@ limactl shell cw2 python3 /mnt/cw2/vm/validate.py --performance-runs 5
 
 `experiment.py` 将每轮原始 CSV、图表、攻击输出和元数据保存在 `Codes/runs/<batch>/run-XX/`；批次汇总保存在该批目录和 `Codes/results.csv`（最近一次成功批次）。当前运行以日志打印的批次目录和退出码为准。中途失败的轮次保留 `FAIL` 元数据，不写出假装完整的五轮均值。
 
-本地 ARM 环境用于开发。学校 `CSI201-Default.ova` 尚未取得，提交前仍需在课程提供的 Ubuntu 中完成兼容验证。
+正式报告使用课程 Ubuntu 上最终代码的实测记录。按[交接说明](HANDOFF.md)更新五轮结果和运行环境。

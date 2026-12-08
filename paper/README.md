@@ -8,7 +8,7 @@
 
 1. 在 [evaluation.tex](evaluation.tex) 编辑第五节。结论也在这个文件末尾，合并时请保留其他成员的修改。
 2. 按 [截图说明](screenshots/README.txt) 将真实截图放入 screenshots。文件名匹配后占位框自动替换。
-3. 当前数值来自 Debian 验证。请在课程 Ubuntu 上使用新版 Codes 复跑，按[交接说明](../HANDOFF.md)更新 data，并核对摘要、实验环境、图表和讨论。不要套用旧版长连接的截图或数字。
-4. 在组内私有项目中填写 team.tex 和 environment.tex。不要将个人信息上传到公开仓库。
+3. 第四节和第五节中的初次部署以同学提供的 Ubuntu 实验记录为准。请用最终代码在课程 Ubuntu 上复跑，按[交接说明](../HANDOFF.md)更新 data，核对实际环境、原始记录和图注。核对完成后在 environment.tex 将单独一行的 `\verifiedfalse` 改为 `\verifiedtrue`，再根据本批结果更新讨论。
+4. 在组内私有项目中填写 team.tex。不要将个人信息上传到公开仓库。
 
-字体和提交前检查见 [README.txt](README.txt)。本次 ZIP 包含绘图所需数据，未附商业字体、同学旧截图或完整实验日志。
+字体和提交前检查见 [README.txt](README.txt)。ZIP 保留图表版式，未附历史数据、商业字体或个人截图。

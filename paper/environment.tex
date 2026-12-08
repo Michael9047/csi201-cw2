@@ -1,3 +1,6 @@
-% Replace both fields after the team reruns on the module VM and verifies the evidence.
-\newcommand{\ReportStatus}{Working draft. Local validation data. Team details, course VM checks and screenshots pending.}
-\newcommand{\TestEnvironment}{The measurements here come from a Debian 13 ARM64 container running Python 3.13.5, Mininet 2.3.0, Open vSwitch 3.5.0 and Ryu 4.34. Mininet reported a resource limit warning, so timing is specific to this setup. Verification on the module Ubuntu image remains outstanding.}
+% Confirm the software versions on the machine used for the final runs.
+\newcommand{\TestEnvironment}{For the initial deployment, we ran Mininet on an Ubuntu virtual machine in VirtualBox. Open vSwitch 2.13.8 provided the three bridges. The Python 3 scripts configure the topology and generate traffic. Ryu controls the bridges through OpenFlow 1.3.}
+% Enable only after replacing data/ with the verified Ubuntu batch.
+\newif\ifverified
+\verifiedfalse
+\ifverified\input{data/metrics}\fi
