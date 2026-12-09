@@ -29,7 +29,7 @@ The polling loop in \file{monitoring.py} records the datapath and transaction ID
 
 Each row of \file{monitoring.csv} identifies the timestamp, session, sample, interval length and datapath. For active entries it records the count, total packets, total bytes and mean rule age. For physical ports it records receive and transmit counters and interval changes. The plotting module, \file{plotting.py}, groups simultaneous switch records and separates sessions when reading archived files.
 
-The companion \file{port\_monitoring.csv} records individual ports. Its packet and bit rates combine both directions. Figure~\ref{curves} uses received bytes per interval from the switch file.
+The companion \file{port\_monitoring.csv} records individual ports. Its packet and bit rates combine both directions. The traffic volume plot uses received bytes per interval from the switch file.
 
 Idle expiry removes flow counters. Physical port counters survive expiry, but each hop can count the same frame. A byte crossing all three switches may contribute three times to their combined volume.
 

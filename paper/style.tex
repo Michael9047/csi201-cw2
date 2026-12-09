@@ -23,21 +23,25 @@
 \definecolor{gold}{HTML}{FFB347}
 \definecolor{mist}{HTML}{F3F6FB}
 \colorlet{sea}{navy}\colorlet{rust}{violet}
-\newcommand{\shot}[3]{%
-\begin{minipage}[c][#2][c]{\linewidth}\centering
-\IfFileExists{screenshots/#1.pdf}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.pdf}}{%
-\IfFileExists{screenshots/#1.png}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.png}}{%
-\IfFileExists{screenshots/#1.jpg}{\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.jpg}}{%
-\setlength{\fboxsep}{0pt}\setlength{\fboxrule}{.45pt}%
-\fcolorbox{sky}{mist}{\parbox[c][\dimexpr#2-1pt\relax][c]{\dimexpr\linewidth-1pt\relax}{\centering
-{\color{navy}\bfseries #3}\par\smallskip{\footnotesize\color{ink}screenshots/#1.png}}}}}}
-\end{minipage}}
+% Original images retain their aspect ratios. A fine white seam marks each excerpt.
+\newlength{\panelgap}
+\setlength{\panelgap}{0.8pt}
+\newcommand{\panel}[1]{\hbox{\includegraphics[width=\linewidth]{screenshots/#1.png}}}
+\newcommand{\nextpanel}[1]{\kern\panelgap\panel{#1}}
+% Keep the screenshot panels centred at a common width across both engines.
+\newcommand{\panels}[1]{\par\noindent\makebox[\linewidth][c]{%
+  \begin{minipage}{.96\linewidth}\vbox{\offinterlineskip#1}\end{minipage}}\par}
+% Match the height of the two stacked left panels to the tall controller panel.
+\newcommand{\deploymentpanels}{%
+  \panels{%
+    \hbox{%
+      \vbox{\linewidth=\dimexpr.5783\linewidth-0.73pt\relax
+        \panel{T1-01}\nextpanel{T1-02}}%
+      \kern\panelgap
+      \vbox{\linewidth=\dimexpr.4217\linewidth-0.07pt\relax
+        \panel{T1-03}}}%
+    \nextpanel{T1-04}}}
 
-% Primitive input leaves no wrapper tokens between table rows and booktabs rules.
-\makeatletter
-\newcommand{\tablerows}[1]{\@@input #1.tex }
-\makeatother
-
-\setlength{\textfloatsep}{10pt plus 2pt minus 2pt}
-\setlength{\floatsep}{9pt plus 2pt minus 2pt}
+\setlength{\textfloatsep}{8pt plus 1pt minus 1pt}
+\setlength{\floatsep}{7pt plus 1pt minus 1pt}
 \setlength{\dbltextfloatsep}{12pt plus 2pt minus 2pt}
