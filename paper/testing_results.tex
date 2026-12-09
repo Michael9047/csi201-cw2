@@ -1,23 +1,8 @@
-% Fallback for a project without the existing shot macro.
-\providecommand{\shot}[3]{\begin{minipage}[c][#2][c]{\linewidth}\centering\includegraphics[width=\linewidth,height=#2,keepaspectratio]{screenshots/#1.png}\end{minipage}}
 \section{Testing and Results}
 \subsection{Deployment and access policy (Tasks 1 and 2)}
-The initial VirtualBox deployment comprised eight hosts and three switches. Before the access policy was enabled, all 56 directed host pairs exchanged probes (Fig.~\ref{deploy}). All three bridges reported OpenFlow 1.3 and contained learned forwarding entries. Mininet listed the remote controller at 127.0.0.1 on port 6633. Table~\ref{hosts} lists the configured addresses.
+The initial VirtualBox deployment comprised eight hosts and three switches. Task 1 checks baseline connectivity with the basic Ryu learning switch. Before enabling the guest policy, \texttt{pingall} reached all 56 directed host pairs (Fig.~\ref{deploy}). The switch inspection showed three live controller connections and OpenFlow 1.3 on every bridge. Table~\ref{hosts} lists the configured addresses.
 
-\begin{table}[t]\caption{Configured host assignments. All addresses use /16. The common MAC prefix is 00:00:00:00.}\label{hosts}\centering
-\small\begin{tabular*}{\linewidth}{@{\extracolsep{\fill}}lllll@{}}\toprule
-Host & Role & Bridge & IPv4 & MAC suffix\\\midrule
-h1 & Administrator & s1 & 10.0.1.11 & 01:11\\
-h2 & Administrator & s1 & 10.0.1.12 & 01:12\\
-h3 & Staff & s2 & 10.0.2.21 & 02:11\\
-h4 & Staff & s2 & 10.0.2.22 & 02:12\\
-h5 & Engineering & s2 & 10.0.2.23 & 02:13\\
-h6 & Guest & s3 & 10.0.3.31 & 03:11\\
-h7 & Server & s3 & 10.0.3.40 & 03:20\\
-h8 & Test client & s3 & 10.0.3.99 & 03:99\\\bottomrule
-\end{tabular*}\end{table}
-
-With the policy enabled, h1 reached the protected server h7. The guest h6 could still reach h1 but received no replies from h7 (Fig.~\ref{policy}). The two successful paths show that h6 could still send traffic and h7 could still reply to an authorised host.
+For Task 2, we enabled the NetGuardian guest policy and repeated selected reachability checks. The authorised host h1 reached the protected server h7. The guest h6 could still reach h1 but received no replies from h7 (Fig.~\ref{policy}).
 
 The s3 table contained a priority-30 DROP for h6 to h7 with a five-second idle timeout. Seven seconds later the DROP was absent. The priority-zero table-miss rule remained, alongside priority-10 ARP forwarding entries with five-second idle timeouts.
 
@@ -30,76 +15,81 @@ Allow & h6 & h1 & 3/3\\\bottomrule
 \end{tabular*}\end{table}
 
 \begin{figure}[t]\centering
-\shot{T1-01}{67mm}{}\par\smallskip
-\shot{T1-02}{22mm}{}\par\smallskip
-\shot{T1-04}{67mm}{}
-\caption{Baseline deployment. Mininet lists the nodes, links and host addresses. All 56 probes succeeded. The lower panel shows OpenFlow 1.3 and forwarding entries on each bridge.}\label{deploy}\end{figure}
+\begin{minipage}[c]{.59\linewidth}\centering
+\shot{T1-01}{43mm}{}\par\smallskip
+\shot{T1-02}{23mm}{}
+\end{minipage}\hfill
+\begin{minipage}[c]{.39\linewidth}\centering
+\shot{T1-03}{60mm}{}
+\end{minipage}\par\smallskip
+\shot{T1-04}{64mm}{}
+\caption{Baseline deployment. The left panels show the Mininet topology, host addresses and all 56 successful probes. On the right, s1, s2 and s3 each report a live connection to the controller on port 6633. The lower panel shows OpenFlow 1.3 and forwarding entries on all three bridges.}\label{deploy}\end{figure}
 \begin{figure}[t]\centering
-\shot{T2-01}{62mm}{}\par\smallskip \shot{T2-02}{19mm}{}\par\smallskip
+\shot{T2-01}{56mm}{}\par\smallskip \shot{T2-02}{19mm}{}\par\smallskip
 \shot{T2-03}{23mm}{}
 \caption{Policy verification. The controller associates a source MAC with a port on each switch. The probes distinguish permitted and denied paths. The two table reads show the five-second dynamic rules and the persistent table-miss action.}\label{policy}\end{figure}
 
 \subsection{Traffic and monitoring (Task 3)}
-The h2--h5 ICMP check received all five replies. In the normal TCP trial the client completed 25 of 25 short sends in approximately five seconds, for 400 application bytes. The h1--h7 client requested five connection attempts per second on port 5002. Each successful attempt sent 16 bytes. Figure~\ref{traffic} shows both client summaries and a complete monitoring sample.
+The h2--h5 ICMP check received all five replies. In the normal TCP trial the client completed 25 of 25 short sends in approximately five seconds, for 400 application bytes. The h1--h7 client requested five connection attempts per second on port 5002. Each successful attempt sent 16 bytes. Figure~\ref{traffic} shows both client summaries and matching switch and port records.
 
 \begin{figure}[!t]\centering
 \shot{T3-01}{15mm}{}\par\smallskip
 \shot{T3-02}{15mm}{}\par\smallskip
-\shot{T3-04}{20mm}{}
+\shot{T3-04}{20mm}{}\par\smallskip
+\shot{T3-05}{34mm}{}
 
-\caption{ICMP and normal TCP results followed by one complete switch monitoring sample.}\label{traffic}\end{figure}
+\caption{ICMP and normal TCP results, followed by switch and port records from session 5, sample 28. Both CSV excerpts carry the timestamp 20:51:25.180.}\label{traffic}\end{figure}
 
-In the plotted traces, s3 reaches about 38,000 received bytes in one interval. Its active entry count remains above 130 at the next poll as received volume falls. Installed entries can persist after traffic subsides. The monitor records active entries per switch and received bytes per sampling interval. A separate per-port CSV records packet rate and throughput for detailed inspection. Figure~\ref{curves} shows two segments labelled with the same session ID. The curves are per switch, and port byte counts include protocol overhead.
+Figure~\ref{curves} shows two segments labelled with the same session ID. On s3, received volume peaks near 38,000 bytes in one interval. At the next poll, volume falls while more than 130 entries remain active. Entries can persist after traffic subsides. Port byte counts include protocol overhead.
 
-\begin{figure*}[!t]\centering
-\begin{minipage}[c]{.485\textwidth}\shot{T3-06}{43mm}{}\end{minipage}\hfill\begin{minipage}[c]{.485\textwidth}\shot{T3-07}{43mm}{}\end{minipage}
-\caption{Active OpenFlow entries (left) and physical-port RX bytes per sampling interval (right). Each graph overlays two segments labelled session 1. Time starts at zero in each segment. Colour and marker identify the switch.}\label{curves}\end{figure*}
+\begin{figure}[!t]\centering
+\shot{T3-06}{42mm}{}\par\smallskip\shot{T3-07}{42mm}{}
+\caption{Active OpenFlow entries (top) and physical-port RX bytes per sampling interval (bottom). Both plots overlay two segments labelled session 1. Time starts at zero in each segment. Markers identify the switches.}\label{curves}\end{figure}
 
-The high-rate h8--h7 trial requested 80 attempts/s for six seconds. It recorded 86 attempts, 69 successful sends and 1,104 payload bytes over 6.004 s, with 17 failed attempts. The last reported error was a timeout (Fig.~\ref{high}). The achieved attempt rate was 14.324/s. With a blocking socket, a timeout can delay subsequent attempts. The requested rate multiplied by duration therefore does not equal the actual attempt count. Successful sends describe bytes accepted by the local socket.
+The high-rate h8--h7 trial requested 80 attempts/s for six seconds. It recorded 86 attempts, 69 successful sends and 1,104 payload bytes over 6.004 s, with 17 failed attempts. The last error was a timeout (Fig.~\ref{high}). The achieved attempt rate was 14.324/s. Each attempt uses a blocking socket, so a timeout can delay subsequent attempts. Successful sends describe bytes accepted by the local socket.
 
-The normal trial completed all 25 attempts, whereas the high-rate trial recorded partial failure. The h1--h7 path crosses three switches and the h8--h7 path is local to s3. Their port volumes reflect both workload and placement. The separate segmented curves illustrate changing occupancy and received volume, but their points cannot be assigned to these client trials without matching the underlying sample records.
+All normal attempts succeeded, compared with 69 of 86 at the higher requested rate. The h1--h7 path crosses three switches and the h8--h7 path is local to s3. Their port volumes reflect both workload and placement. Linking the plotted segments to individual trials would require matching sample records.
 
 \begin{figure}[!t]\centering
 \shot{T3-03}{14mm}{}
-\caption{High-rate TCP output with requested rate, actual attempts, successful sends and the final error.}\label{high}\end{figure}
+\caption{High-rate TCP output with requested rate, actual attempts, successful sends and the last reported error.}\label{high}\end{figure}
 
 \begin{table}[!t]\centering
-\caption{Switch counters from session 5, sample 28. RX and TX sum cumulative physical-port bytes on each switch. The last column gives bytes received during the sampling interval.}\label{ports}
+\caption{Selected per-port records from sample 28, session 5. RX and TX values are cumulative bytes. Packet rate and throughput combine both directions.}\label{ports}
 \small\begin{tabular}{lrrrr}\toprule
-Switch & Active entries & RX & TX & Interval RX\\\midrule
-s1 & 1 & 9,124 & 24,222 & 107\\
-s2 & 1 & 10,048 & 45,404 & 0\\
-s3 & 102 & 52,062 & 75,810 & 839\\\bottomrule
+Switch/port & RX & TX & packets/s & bit/s\\\midrule
+s2/4 & 3548 & 7340 & 0.499 & 427.39\\
+s3/2 & 17022 & 34876 & 0.999 & 722.96\\
+s3/3 & 27260 & 26556 & 5.991 & 3778.57\\\bottomrule
 \end{tabular}\end{table}
-Table~\ref{ports} gives the port totals from Fig.~\ref{traffic}. Switch s3 accounted for 102 of the 104 active entries and 839 of the 946 received bytes in that interval. This sample belongs to session 5, separate from the traces in Fig.~\ref{curves}.
-
+Table~\ref{ports} gives three port records from Fig.~\ref{traffic}. In this sample, s3 port 3 carried the highest packet rate of the three. The sample belongs to session 5, separate from the traces in Fig.~\ref{curves}.
 \subsection{Detection and recovery (Task 4)}
-In the separate functional test, the 8 December security log recorded 21.98 new flows/s in sample 37, above the configured threshold of 20. All three switches confirmed the rule in 24.316 ms. This event is separate from the five timed trials. The switch evidence records a temporary DROP rule. The functional check reports that permitted traffic continued and that access recovered after the rule expired (Fig.~\ref{security}).
+The December 8 security log recorded 21.98 new flows/s in sample 37, above the configured threshold of 20. Switches 1, 2 and 3 confirmed the mitigation in 24.316 ms during this functional test, which was separate from the five timed trials. Permitted traffic continued and access recovered after the temporary rule expired (Fig.~\ref{security}).
 
 \begin{figure}[!t]\centering
 \shot{T4-04}{45mm}{}\par\smallskip
 \shot{T4-01}{24mm}{}\par\smallskip
-\shot{T4-02}{10mm}{}
+\shot{T4-02}{8mm}{}
 \caption{Security log excerpt, installed DROP rule and functional verification output.}\label{security}\end{figure}
 
-The low-rate functional check completed five of five sends at one attempt/s and passed the no-alert check. The driver checks that the security event count does not increase before starting the high-rate test. The displayed rate samples also include 0.9989 and 0.4992 flows/s below threshold. Sample 37 counted 44 new tuples over 2.001522120 s, giving approximately 21.9833 flows/s.
+At one attempt/s, all five sends succeeded without a new security event. Figure~\ref{rates} includes samples at 0.9989 and 0.4992 flows/s, both below threshold. Sample 37 counted 44 new tuples over 2.001522120 s, giving approximately 21.9833 flows/s.
 
-We selected a threshold of 20 new flows/s to leave a margin above the normal requested rate of five attempts/s while allowing the 80-attempt/s workload to exceed it. A two-second interval corresponds to 40 tuples at the boundary and gives a decision opportunity within the five-second idle lifetime. Faster polling could reduce waiting time while increasing control traffic. These tests establish separation for the observed workloads, and do not measure a general false-positive rate.
+We selected a threshold of 20 new flows/s to leave a margin above the normal requested rate of five attempts/s while allowing the 80-attempt/s workload to exceed it. A two-second interval corresponds to 40 tuples at the boundary and gives a decision opportunity within the five-second idle lifetime. Faster polling could reduce waiting time while increasing control traffic. These trials cannot establish a general false-positive rate.
 
 \begin{figure}[!t]\centering
-\shot{T4-03}{36mm}{}
+\shot{T4-03}{33mm}{}
 \caption{Per-source counts, measured interval lengths and rates below and above the threshold.}\label{rates}\end{figure}
 
-The functional PASS in Fig.~\ref{functional} covers three checks in the driver. During the block, h8 cannot reach h7 and h1 can. After expiry, h8 reaches h7 again. The terminal reports these checks together. The temporary rule uses priority 40 and a 30-second hard timeout.
+Figure~\ref{functional} summarises the integrated checks. While the priority-40 rule was active, h1 reached h7 and h8 could not. Access from h8 resumed after the 30-second hard timeout.
 
 \begin{figure}[!t]\centering
-\shot{T5-01}{63mm}{}
+\shot{T5-01}{51mm}{}
 \caption{Integrated verification including low-rate TCP, selective mitigation and timeout-based recovery.}\label{functional}\end{figure}
 \subsection{Integration and independent trials (Task 5)}
-All five December 8 trials reported PASS (Fig.~\ref{integration}). Table~\ref{perf} transcribes their measurements from the terminal summary. Each round rebuilds the topology, measures baseline RTT from h1 to h7 and checks recovery before teardown. Peak entries are the largest sum across all three switches at one complete poll through recovery. Detection measures time from workload start to alert, and mitigation measures time from the alert to the final switch confirmation.
+All five trials passed (Fig.~\ref{integration}). Each trial rebuilt the topology, measured baseline RTT from h1 to h7 and checked recovery before teardown. Table~\ref{perf} reports the peak sum of non-table-miss entries across the three switches at complete polls through recovery. Detection spans workload start to alert. Mitigation spans alert to final switch confirmation.
 
 \begin{table}[!t]\centering
-\caption{Five trials on 8 December. RTT is the mean before the burst. Peak entries exclude table-miss rules. Mitigation times are converted from seconds to milliseconds.}\label{perf}
+\caption{Five independent trials on 8 December. Mitigation times are converted from seconds to milliseconds.}\label{perf}
 \small\setlength{\tabcolsep}{3pt}
 \begin{tabular}{lrrrr}\toprule
 Run & RTT (ms) & Peak entries & Detection (s) & Mitigation (ms)\\\midrule
@@ -111,10 +101,10 @@ Run & RTT (ms) & Peak entries & Detection (s) & Mitigation (ms)\\\midrule
 Mean & 0.076 & 204 & 1.130 & 11.279\\\bottomrule
 \end{tabular}\end{table}
 
-Detection ranged from 0.866 to 1.773 s and averaged 1.130 s. Switch confirmation averaged 11.279 ms, with individual values from 4.205 to 24.232 ms. Peak sampled occupancy ranged from 166 to 288 entries. Run 1 had both the longest detection delay and the largest peak. A burst that begins late in a polling interval may contribute too few new tuples to trigger the first decision. The summary alone cannot establish the start phase of each run. These five trials describe one VirtualBox run batch. Baseline RTT was measured before the burst, and occupancy peaks between polls may be missed.
+Detection averaged 1.130~s (0.866--1.773~s). Switch confirmation averaged 11.279~ms (4.205--24.232~ms). Run 1 had the longest delay and the highest peak, 288 entries, compared with 166 in run 2. A burst starting late in a polling interval may contribute too few tuples for an immediate alert. The summaries do not record the start phase. These five runs describe one VirtualBox deployment. Polling may miss brief peaks, and baseline RTT does not measure latency during a burst.
 
 \begin{figure}[!t]\centering
-\shot{T5-02}{19mm}{}
+\shot{T5-02}{19mm}{}\par\smallskip
+\shot{T5-03}{17mm}{}
 
-\caption{Five completed trials and their reported average. Table~\ref{perf} presents the measurements with explicit units.}\label{integration}\end{figure}
-
+\caption{Trial outcomes and matching rows in \file{results.csv}.}\label{integration}\end{figure}
