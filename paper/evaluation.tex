@@ -1,4 +1,6 @@
 \input{testing_results}
 
 \section{Conclusion}
-NetGuardian enforced the guest policy while preserving access to other hosts. In the integrated test, h1 retained access to h7 during the temporary block and h8 regained access after expiry. Across five runs, the mean wait for detection was about 100 times the mean wait for switch confirmation. This makes the polling interval a useful target for further study. Varying the burst start time and polling interval independently would help quantify the trade-off between delay and controller load. Testing legitimate bursts on the same path would help estimate false alarms.
+NetGuardian restricted access to the server selectively. The guest could still reach the administrator, and the temporary rule blocked the high-rate client while the administrator retained server access. The client regained access after the rule expired in all five trials.
+
+In every trial, the controller spent much longer detecting the burst than waiting for the switches to confirm the rule. Detection took 866--1,773~ms, while the final confirmation arrived within 25~ms of each alert. A useful next step is to vary the polling interval and the burst start time independently, measuring both detection delay and controller load. Repeating the tests with legitimate bursts on the same path would help estimate how often the threshold blocks ordinary clients.
