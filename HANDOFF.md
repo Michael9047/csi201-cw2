@@ -23,17 +23,11 @@ sudo -H env NG_RYU_MANAGER="$(command -v ryu-manager)" NG_RYU_PYTHON="$(command 
 
 控制器环境必须能导入 Ryu，系统 Python 必须能运行 Mininet 和绘图。缺依赖时先核对课程环境，未获许可不要额外安装。完整验证需要数分钟，每轮等待 30 秒封禁自然到期。若失败，保留失败记录，修复后重跑整批。
 
-## 2　从同一批实验更新报告
+## 2　核对报告
 
-将下方路径换成 EVIDENCE 实际目录。可把完整目录复制回 Mac，在同版本项目中执行。默认更新仓库中的 paper 目录。若另有组内共享的 Overleaf 源码，将其解压目录作为第二个参数。建议先备份原始工作稿。
+12 月 8 日五轮结果见 paper/testing_results.tex。请用同批原始 results.csv 和各轮记录核对 T5-02，确认环境和代码版本。当前文稿直接排入原图及数表。旧的 vm/report_data.py 只适用于它要求的完整验证目录，不会改写当前正文。若重测，需同步修改表格、图注、摘要和结论。
 
-```bash
-python3 vm/report_data.py "/path/to/cw2-validation-..." "/path/to/NetGuardian_Overleaf"
-```
-
-脚本核对源码、五轮会话、重置、恢复、交换机确认、逐样本峰值和平均值，重建表格、曲线输入及来源清单。原始 CSV 的缓解时间为秒，报告以毫秒显示。不要把不同批次拼成一张表。检查正文对波动、超时和并发的解释是否符合新记录。核对 environment.tex 中的初次部署环境和本批实际环境。将新 data 同步到共享项目，核实后把单独一行的 `\verifiedfalse` 改为 `\verifiedtrue`，再核对摘要、表格、曲线和结论。
-
-截图按新版 Overleaf 项目的 screenshots/README.txt 放入。填写 team.tex，核对姓名学号、实际比例和 AI 使用说明。使用 XeLaTeX 编译 main.tex，确认封面加六页、图注和引用。图中示意结构来自拓扑及程序，折线数据来自原始监控记录。
+按 paper/screenshots/README.txt 核对证据。私下填写 team.tex，检查贡献、引用和 AI 使用说明。用 XeLaTeX 编译 main.tex，核对封面加六页正文。
 
 ## 3　组内分工与证据
 

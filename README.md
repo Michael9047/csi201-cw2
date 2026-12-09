@@ -6,9 +6,7 @@ Python 3、Mininet、Open vSwitch / OpenFlow 1.3 与 Ryu 实现的企业 SDN 管
 
 ## 报告协作
 
-[下载 Overleaf 导入包](https://raw.githubusercontent.com/Michael9047/csi201-cw2/main/NetGuardian_Overleaf.zip) · [第五节 Testing and Results](paper/evaluation.tex) · [截图位置](paper/screenshots/README.txt)
-
-这是与 12 月 6 日代码配套的工作稿。ZIP 是本次上传的快照，后续修改以 paper 目录为准。请在组内共享的 Overleaf 项目中填写个人信息。当前仓库公开，请勿在此提交姓名、学号或私人截图。
+本分支的 [Overleaf 导入包](NetGuardian_Overleaf.zip) 已包含 12 月 8 日的测试结果。后续请在 [第五节](paper/testing_results.tex) 编辑测试内容，按[截图说明](paper/screenshots/README.txt)核对证据。改动源码后需重新打包。姓名、学号仅填入私有提交副本。
 
 ## 实现
 

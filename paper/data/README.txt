@@ -1,1 +1,1 @@
-只放同一版本在课程 Ubuntu 虚拟机上完成的新实验。按根目录 README.txt 更新数据。
+可在本地保存核验文件。当前第五节使用 testing_results.tex 中的表格和 screenshots 中的原图。

@@ -3,10 +3,6 @@ NetGuardian 报告工作稿
 主文件 main.tex。选择 XeLaTeX，参考文献使用 BibTeX。编译后核对封面加六页正文。
 正文优先使用 Times New Roman。若在线环境没有该字体，可在许可允许时把常规、粗体、斜体、粗斜体四份字体分别放到 fonts/times.ttf、timesbd.ttf、timesi.ttf、timesbi.ttf。缺少字体时回退到 TeX Gyre Termes。数学公式使用 Termes Math。
 
-1. 在私有项目的 team.tex 填写五人的姓名、学号和实际贡献比例。已有共享项目时先保存同学的最新修改，再合并本次更新。GitHub 不会自动更新 Overleaf。
-2. environment.tex 记录初次部署。正式复跑时核对实际系统、虚拟机和软件版本。若环境不同，分别说明两次实验。正文只保留有记录支持的版本和结果。
-3. 用最终代码在课程 Ubuntu 上完成同一批测试和五轮实验。按仓库 HANDOFF.md 在仓库根目录运行
-   python3 vm/report_data.py "/path/to/evidence" "/path/to/NetGuardian_Overleaf"
-   将生成的 data 目录同步到 Overleaf，移走旧批次文件。对照日志和截图核实后，在 environment.tex 将单独一行的 \verifiedfalse 改为 \verifiedtrue。该开关只控制显示，不能代替核验。未启用时，曲线留框，空白结果用短横线表示。
-4. 按 screenshots/README.txt 放入八处真实截图。逐项核对初次部署记录、测试参数、结果表、图注、摘要与结论。根据本批观测补写波动和局限，特别核查低速告警、并发发送与恢复结果。
-5. 全组核查贡献、引用与 AI 使用说明。确认所有图片清晰，表格完整，无占位符，编译后导出 Report_Coursework_II.pdf。在线源包不含商业字体。
+本版已插入 12 月 8 日的 18 张原图。第五节在 testing_results.tex，结论在 evaluation.tex，摘要在 design.tex。五轮数字取自 T5-02 的终端输出，已按显示精度核算。原始 CSV 和每轮日志仍需组内复核。单次功能验证的 24.316 ms 与五轮平均 11.279 ms 属于不同实验。
+更新结果时，同时检查摘要、第五节、结论与图注。当前正文直接引用截图和表格，不再依赖旧版数据开关。重新生成数据不会自动替换正文。
+提交前确认 environment.tex 的运行环境。在私有副本的 team.tex 填写五人姓名、学号及实际贡献比例，核对引用与 AI 使用说明。检查截图可读性，导出 Report_Coursework_II.pdf。在线项目需单独同步，先保留组员改动。源包不含商业字体。
